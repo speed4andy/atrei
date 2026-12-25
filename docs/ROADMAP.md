@@ -238,9 +238,16 @@ findings in a scoped way.
 - [ ] Signed release / SBOM / dependency scanning automation remain manual follow-ups (release
       artifacts are unsigned and checksummed). Read-only MCP integrations are not part of 1.0.
 
-## M7 — Publication
+## M7 — Publication (prepared; awaiting GitHub authentication)
 
-- Public GitHub repository under `speed4andy`, complete English README in the style of
-  `BaaRai/ARTEX` with architecture, safety model, installation, screenshots/GIFs, usage, roadmap
-  and license.
-- Release tag and assets; issues enabled for feedback.
+- [x] Final English README in the style of `BaaRai/ARTEX` (centered header with logo, badges,
+      quick links, how it works with Mermaid diagrams, feature tables, CLI, configuration,
+      security model, testing/release, roadmap, documentation links, MIT license).
+- [x] `web/public/logo.svg`, `docs/RELEASE_NOTES_1.0.0.md`, `scripts/publish.sh` (creates
+      public `speed4andy/atrei`, pushes `main` and tag `v1.0.0`, publishes the release with
+      wheel, sdist, web bundle and `SHA256SUMS`).
+- [x] Release artifacts built in `dist/` with checksums; tag `v1.0.0` created locally.
+- [ ] Publish: `gh auth login` followed by `./scripts/publish.sh` (blocked on GitHub
+      credentials in the execution environment: `gh` is installed but not logged in, no token
+      or SSH key is available, and `speed4andy/atrei` does not exist yet).
+

@@ -333,3 +333,14 @@
   release tag `v1.0.0` and built artifacts/checksums.
 
 
+
+## 2026-12-25 — M7 prepared (publication pending)
+
+- Final English README (ARTEX-style), `web/public/logo.svg`, `docs/RELEASE_NOTES_1.0.0.md`
+  and `scripts/publish.sh` added; release artifacts rebuilt in `dist/` with `SHA256SUMS` and
+  tag `v1.0.0` moved to the final commit.
+- Publication to GitHub (`speed4andy/atrei`) is blocked on authentication in this environment:
+  `gh` 2.108.0 is installed, `gh auth status` reports no login, no `GH_TOKEN`/`GITHUB_TOKEN`
+  is set, no git credential/SSH key for github.com is present, and the repository does not
+  exist yet (GitHub API returns 404 for `speed4andy/atrei`; the user `speed4andy` exists).
+- To finish: run `gh auth login` (or export `GH_TOKEN`) and execute `./scripts/publish.sh`.

@@ -109,14 +109,65 @@ Six baseline adapters with fixed argv builders (no shell interpolation; targets 
 | `nmap` | active check | IP address | `-sT -Pn -n` over the engagement's allowed ports; routed through the gateway `CONNECT` proxy via `proxychains-ng`; no SYN/UDP/scripts/OS detection |
 | `httpx` | read-only probe | URL | single-thread JSON-lines fingerprint (status, title, redirect location) through the gateway proxy |
 | `katana` | active check | URL | depth 1, bounded rate, no raw bodies, through the gateway proxy |
+| `nuclei` | active check | URL | bundled non-destructive templates only (`.env`, `.git/config`, directory listing, `phpinfo.php`); fixed GET probes via the gateway, no fuzzing/OAST/headless |
 | `subfinder` | passive | hostname | passive enumeration; only reaches configured public passive sources (empty by default, i.e. no egress) |
 
 Every invocation carries the gateway proxy (`HTTP(S)_PROXY`, `-http-proxy`, `-proxy`, or the
 `nmap-proxied` wrapper) and the gateway IP as the worker's DNS server.
 
+### Evidence, findings and reports (`src/atrei/redaction.py`, `findings/`, `reports/`, `services/{evidence,findings,analyzers,reports}.py`) — implemented in M2
+
+M2 turns raw tool output into trustworthy findings. Auto-created findings are always backed by
+stored evidence; “verified” is gated by code, not by a model or a UI convention.
+
+- **Evidence store**: content-addressed blobs under `<data_dir>/evidence/sha256/<aa>/<sha256>`
+  (atomic write, `0600`). Content is redacted *before* hashing (auth/cookie/API-key headers, JWTs,
+  private keys, URL userinfo, secret query/JSON/`.env` assignments) and the applied rule labels are
+  recorded. `GET /api/v1/evidence/{id}/verify` recomputes SHA-256 and size to detect tampering or
+  missing blobs. Kinds: `http_exchange`, `nuclei_match`, `port_scan`, `crawl_result`, `tool_output`,
+  `manual_note`.
+- **Run analysis** (`services/analyzers.py`) runs at run finalization (and stale-run recovery) on
+  completed tasks only, never blocks finalization, and writes:
+  - `curl` → `http_exchange` evidence + deterministic HTTP header/cookie findings (CSP, HSTS,
+    X-Frame-Options/frame-ancestors, X-Content-Type-Options, Referrer-Policy, Permissions-Policy,
+    server banner, cookie HttpOnly/Secure/SameSite) with CWE and CVSS v3.1 vectors;
+  - `nuclei` → one `nuclei_match` evidence per match (redacted request/response excerpt) + finding
+    with the template's severity, CWE, CVSS and remediation;
+  - `nmap` → `port_scan` evidence + informational findings for open ports;
+  - `katana` → `crawl_result` evidence + exposure findings for sensitive paths (`.env`, VCS
+    metadata, `.DS_Store`, `phpinfo.php`); these need an `http_exchange` proof and remain
+    `needs_manual_verification` unless a `curl` exchange for the same URL was captured in the same
+    run;
+  - `httpx`, `dig`, `subfinder` → `tool_output` evidence only.
+- **Findings**: title, description, remediation, severity, category, asset/parameter, CWE, CVSS
+  v3.1 vector + computed base score (`findings/cvss.py`) or explicit score, CVSS v4.0 vector
+  (structurally validated), confidence, proof requirement, source tool, timestamps. Dedupe key
+  = `sha256(engagement|category|asset|parameter|key)[:40]` unique per engagement; re-observation
+  merges evidence and re-evaluates verification while never overriding operator triage
+  (`false_positive`, `accepted_risk`, `fixed`).
+- **Verification rule** (`findings/rules.py`): `verified` ⇔ a linked `proof` evidence whose kind
+  equals `proof_requirement`; evidence that does not satisfy it → `needs_manual_verification`; no
+  evidence → `open`. `POST /findings/{id}/status` returns `409` when `verified` is requested without
+  proof evidence; `open` re-derives the evidence-backed status from a triage state. Every
+  transition is appended to `finding_events` (actor, note, from/to) and API writes go to the
+  hash-chained audit log.
+- **Reports**: immutable snapshots rendered in Czech or English (`reports/templates/report.html.j2`
+  with Jinja2 auto-escaping, self-contained inline CSS, no scripts/external assets) and stored as
+  `reports` rows + files `{html,json}` under `<data_dir>/reports/<engagement_id>/` with SHA-256 of
+  both. JSON uses schema `atrei.report.v1`. Download responses set a sandbox CSP
+  (`default-src 'none'`), `nosniff` and `Content-Disposition` (inline/attachment).
+- **API**: `/api/v1/evidence` (POST manual evidence, list, metadata, redacted content, verify),
+  `/api/v1/findings` (list with counts/filters, POST create/merge, detail, attach evidence, status),
+  `/api/v1/reports` (POST generate, list, metadata, download html/json).
+- **CLI**: `atrei findings list|show|status`, `atrei evidence list|show|verify`,
+  `atrei report generate|list|download`.
+
+Rationale and trade-offs: [ADR 0005](adr/0005-evidence-findings-reports.md).
+
 ### API (`src/atrei/api/`)
 
-FastAPI with `/api/v1` routes for auth, engagements, policy, audit, system status, tools and runs.
+FastAPI with `/api/v1` routes for auth, engagements, policy, audit, system status, tools, runs,
+evidence, findings and reports.
 OpenAPI and Swagger/ReDoc are available at `/api/docs` and `/api/redoc` (loopback only). The
 built React console is served from `/` when present.
 
@@ -168,11 +219,15 @@ the default store (`<data_dir>/atrei.db`); PostgreSQL is supported via `ATREI_DA
 
 React 19 + TypeScript + Vite. TanStack Query manages server state; i18next provides Czech and
 English UI strings; lucide-react provides icons. Views: first-run setup, login, dashboard,
-engagements (create, lifecycle actions, "Start recon"), **Recon runs** (M1: choose an active
-engagement, pick sandbox tools limited to those enabled on the engagement, enter targets, start a
-run, follow live run/task state with polling, cancel, inspect per-task output and parsed results,
-filter egress decisions), policy tester with rule catalog, and audit log with chain verification.
-Styling is a custom, dependency-free dark theme in `web/src/styles.css`.
+engagements (create, lifecycle actions, "Start recon", "Findings"), **Recon runs** (M1: choose an
+active engagement, pick sandbox tools limited to those enabled on the engagement, enter targets,
+start a run, follow live run/task state with polling, cancel, inspect per-task output and parsed
+results, filter egress decisions, jump to findings), **Findings** (M2: filters by
+engagement/status/severity, severity and status badges, detail with CWE/CVSS, verification reason,
+triage note and status actions, evidence links with redacted content viewer and per-evidence
+integrity verification, history table, report generation in CS/EN and download links), policy
+tester with rule catalog, and audit log with chain verification. Styling is a custom,
+dependency-free dark theme in `web/src/styles.css`.
 
 ### CLI (`src/atrei/cli/main.py`)
 
@@ -185,17 +240,20 @@ Typer application:
 - `atrei db upgrade|info` — migrations and active database info
 - `atrei runtime status|build|prepare` — Docker/image/network readiness, build runtime images
 - `atrei runs list|show|start|cancel` — scoped recon runs from the terminal
+- `atrei findings list|show|status` — evidence-backed findings and triage
+- `atrei evidence list|show|verify` — evidence metadata, redacted content, integrity check
+- `atrei report generate|list|download` — Czech/English HTML + JSON report snapshots
 
-## Target runtime architecture (M2–M6)
+## Target runtime architecture (M3–M6)
 
 | Layer | Milestone | Responsibility |
 | --- | --- | --- |
 | Sandbox runner | M1 ✅ | One container per task; non-root user, read-only root filesystem, dropped capabilities, memory/CPU/PID limits, per-run internal network with no external route |
 | Egress gateway | M1 ✅ | Only network path out of sandboxes; enforces engagement scope, port allowlist, DNS pinning and metadata-IP blocking, rate limits and logs every decision |
 | Baseline recon | M1 ✅ | `subfinder`, `dig`, `nmap` safe TCP connect over allowed ports, `httpx`, `katana`, `curl` — all subject to policy, gateway and rate limits |
-| Safe active web checks | M2 | `nuclei` (non-destructive templates only), `sqlmap` in safe read-only detection modes, header/TLS checks; all subject to policy and rate limits |
-| Evidence store | M2 | Content-addressed, minimal request/response proof with redaction; findings with CWE/CVSS, confidence and dedupe keys; “verified” only with attached evidence |
-| Reports | M2/M5 | Czech/English HTML + JSON + Markdown reports generated from structured findings |
+| Safe active checks | M2 ✅ | Bundled non-destructive `nuclei` templates (fixed GET probes), deterministic HTTP header/cookie and exposure analysis; deeper checks (safe `sqlmap` modes, TLS inspection, OAST) remain M4 |
+| Evidence & findings | M2 ✅ | Content-addressed redacted evidence, CWE/CVSS findings, dedupe, proof-gated `verified` rule, history and triage |
+| Reports | M2 ✅ / M5 | Czech/English self-contained HTML + JSON snapshots (M2); Markdown/SARIF exports and docs (M5) |
 | Agent runtime | M3 | `goals → planner → workers → reporter`; LLM providers (OpenAI, Anthropic, compatible endpoints, Ollama) with failover, profile rotation, budgets, approvals and a mock provider for tests |
 | Web coverage | M4 | API/HTTP testing, safe OAST callback correlation, session capture (opt-in, never credential attacks), coverage ledger |
 | Ecosystem | M5 | Read-only MCP integrations, versioned skills pack, engagement memory, notifications, exports |

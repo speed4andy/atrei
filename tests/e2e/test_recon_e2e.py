@@ -215,7 +215,7 @@ def engagement(client: TestClient, lab: dict[str, Any]) -> dict[str, Any]:
             "in_scope_domains": ["in-scope.lab.test", "*.lab.test"],
             "in_scope_ips": [f"{lab['ip']}/32"],
             "allowed_ports": [80, 443, LAB_PORT],
-            "allowed_tools": ["curl", "dig", "nmap", "httpx", "katana", "subfinder"],
+            "allowed_tools": ["curl", "dig", "nmap", "httpx", "katana", "nuclei", "subfinder"],
         },
     )
     assert response.status_code == 201, response.text
@@ -465,3 +465,115 @@ def test_worker_network_cannot_reach_lab_or_internet_directly(lab: dict[str, Any
         assert output.count("BLOCKED") >= 2, output
     finally:
         _docker("network", "rm", network, check=False)
+
+
+def test_nuclei_findings_evidence_and_reports(
+    client: TestClient, engagement: dict[str, Any], lab: dict[str, Any]
+) -> None:
+    del lab
+    started = _start_run(client, engagement["id"], ["nuclei"], ["http://in-scope.lab.test:8080/"])
+    final = _wait_run(client, started["id"], timeout=240.0)
+    assert final["status"] == "succeeded", final
+    task = final["tasks"][0]
+    assert task["status"] == "done" and task["exit_code"] == 0, task
+    result = task["summary"]["result"]
+    assert result["count"] >= 1, result
+    assert any(match["template_id"] == "atrei-exposed-env" for match in result["matches"])
+    assert final["summary"]["findings_new"] >= 1
+    assert final["summary"]["evidence_count"] >= 1
+
+    findings = client.get(
+        f"/api/v1/findings?engagement_id={engagement['id']}&status=verified"
+    ).json()
+    target = next(
+        (
+            item
+            for item in findings["items"]
+            if item["source_tool"] == "nuclei" and item["title"] == "Exposed Environment File"
+        ),
+        None,
+    )
+    assert target is not None, findings
+    assert target["status"] == "verified"
+    assert target["cwe"] == "CWE-538"
+    assert target["cvss_score"] == 7.5
+    assert target["cvss_vector"] == "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
+    assert target["proof_requirement"] == "nuclei_match"
+    assert target["asset"] == "http://in-scope.lab.test:8080/.env"
+
+    detail = client.get(f"/api/v1/findings/{target['id']}").json()
+    proof_links = [
+        link
+        for link in detail["evidence"]
+        if link["kind"] == "nuclei_match" and link["relation"] == "proof"
+    ]
+    assert proof_links, detail["evidence"]
+    events = [event["event"] for event in detail["events"]]
+    assert events == ["created", "evidence_linked", "verified"]
+
+    evidence_id = proof_links[0]["evidence_id"]
+    content = client.get(f"/api/v1/evidence/{evidence_id}/content").json()
+    assert "template: atrei-exposed-env" in content["content"]
+    assert "matched-at: http://in-scope.lab.test:8080/.env" in content["content"]
+    assert "lab-not-a-real-secret" not in content["content"]
+    assert "DB_PASSWORD=[REDACTED]" in content["content"]
+    assert (
+        "secret_parameter" in content["redactions"]
+        or "secret_env_assignment" in content["redactions"]
+    )
+    assert client.get(f"/api/v1/evidence/{evidence_id}/verify").json()["valid"] is True
+
+    # Header findings from the earlier curl run are verified too and expose CWE/CVSS metadata.
+    curl_findings = [
+        item
+        for item in findings["items"]
+        if item["source_tool"] == "curl" and item["category"] == "headers"
+    ]
+    assert curl_findings, findings
+    assert all(item["cwe"] for item in curl_findings if item["severity"] != "info")
+    assert any(item["cwe"] == "CWE-693" for item in curl_findings)
+
+    # Triage workflow through the API.
+    triaged = client.post(
+        f"/api/v1/findings/{target['id']}/status",
+        json={"status": "accepted_risk", "note": "Lab fixture"},
+    )
+    assert triaged.status_code == 200, triaged.text
+    assert triaged.json()["status"] == "accepted_risk"
+    reopened = client.post(f"/api/v1/findings/{target['id']}/status", json={"status": "open"})
+    assert reopened.status_code == 200 and reopened.json()["status"] == "verified"
+
+    # Reports: generate both languages, download HTML + JSON, check escaping and hash integrity.
+    import hashlib
+
+    for language, heading in (("en", "Executive summary"), ("cs", "Manažerské shrnutí")):
+        created = client.post(
+            "/api/v1/reports", json={"engagement_id": engagement["id"], "language": language}
+        )
+        assert created.status_code == 201, created.text
+        report = created.json()
+        assert report["language"] == language
+        assert report["finding_count"] >= len(findings["items"])
+        assert report["verified_count"] >= 1
+        html_response = client.get(f"/api/v1/reports/{report['id']}/download?format=html")
+        assert html_response.status_code == 200
+        assert "default-src 'none'" in html_response.headers["content-security-policy"]
+        assert heading in html_response.text
+        assert "Exposed Environment File" in html_response.text
+        assert "lab-not-a-real-secret" not in html_response.text
+        assert hashlib.sha256(html_response.content).hexdigest() == report["html_sha256"]
+        json_response = client.get(f"/api/v1/reports/{report['id']}/download?format=json")
+        assert json_response.status_code == 200
+        payload = json_response.json()
+        assert payload["schema"] == "atrei.report.v1"
+        assert any(item["id"] == target["id"] for item in payload["findings"])
+        assert hashlib.sha256(json_response.content).hexdigest() == report["json_sha256"]
+
+    audit = client.get("/api/v1/audit?limit=200").json()["items"]
+    events = {entry["event"] for entry in audit}
+    # Auto-created findings keep their own history (created -> evidence_linked -> verified, asserted
+    # above); the audit log records run finalization, operator triage and report generation.
+    assert {"run.finished", "finding.status_changed", "report.generated"} <= events
+    finished = [entry for entry in audit if entry["event"] == "run.finished"]
+    assert any(entry["details"].get("findings_new", 0) >= 1 for entry in finished)
+    assert client.get("/api/v1/audit/verify").json()["valid"] is True

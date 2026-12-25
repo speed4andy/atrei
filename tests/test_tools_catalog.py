@@ -33,9 +33,11 @@ def _build(tool: str, target: str, **extra: object) -> list[str]:
 # --------------------------------------------------------------------------- catalog
 
 
-def test_catalog_exposes_all_six_tools() -> None:
-    assert set(TOOL_SPECS) == {"curl", "dig", "nmap", "httpx", "katana", "subfinder"}
+def test_catalog_exposes_all_runtime_tools() -> None:
+    assert set(TOOL_SPECS) == {"curl", "dig", "nmap", "httpx", "katana", "nuclei", "subfinder"}
     assert TOOL_SPECS["nmap"].action_class is ActionClass.ACTIVE_CHECK
+    assert TOOL_SPECS["nuclei"].action_class is ActionClass.ACTIVE_CHECK
+    assert TOOL_SPECS["nuclei"].requires_url is True
     assert TOOL_SPECS["subfinder"].action_class is ActionClass.PASSIVE
     assert TOOL_SPECS["curl"].action_class is ActionClass.READ_ONLY_PROBE
     for spec in TOOL_SPECS.values():
@@ -155,6 +157,25 @@ def test_nmap_invocation_is_connect_only_and_port_bounded() -> None:
     assert fallback[fallback.index("--top-ports") + 1] == "20"
     with pytest.raises(ValueError):
         _build("nmap", "example.com")
+
+
+def test_nuclei_invocation_uses_bundled_templates_and_gateway() -> None:
+    argv = _build("nuclei", "https://example.com/app", rate_limit_rps=4)
+    assert argv[0] == "nuclei"
+    assert argv[argv.index("-u") + 1] == "https://example.com/app"
+    assert argv[argv.index("-proxy") + 1] == f"http://{GATEWAY}:3128"
+    assert argv[argv.index("-t") + 1] == "/opt/atrei/nuclei-templates"
+    assert argv[argv.index("-rl") + 1] == "4"
+    assert argv[argv.index("-c") + 1] == "1"
+    assert argv[argv.index("-timeout") + 1] == "10"
+    assert argv[argv.index("-retries") + 1] == "0"
+    assert argv[argv.index("-pt") + 1] == "http"
+    for flag in ("-j", "-nc", "-duc", "-ni", "-silent"):
+        assert flag in argv
+    for flag in ("-headless", "-fuzz", "-interactsh-url", "-severity", "-tags"):
+        assert flag not in argv
+    with pytest.raises(ValueError):
+        _build("nuclei", "ftp://example.com/")
 
 
 def test_subfinder_invocation_is_passive_and_bounded() -> None:
@@ -288,6 +309,45 @@ def test_parse_subfinder_validates_and_deduplicates() -> None:
         "WWW.Example.com\napi.example.com\nnot a host\nwww.example.com\n<bad>\n",
     )
     assert parsed == {"subdomains": ["www.example.com", "api.example.com"], "count": 2}
+
+
+def test_parse_nuclei_reads_jsonl_matches() -> None:
+    stdout = "\n".join(
+        [
+            "[INF] message that is not JSON",
+            json.dumps(
+                {
+                    "template-id": "atrei-exposed-env",
+                    "info": {
+                        "name": "Exposed Environment File",
+                        "severity": "high",
+                        "classification": {"cwe-id": ["CWE-538"], "cvss-score": 7.5},
+                    },
+                    "matched-at": "http://example.com/.env",
+                    "matcher-name": "env-file",
+                }
+            ),
+            json.dumps(
+                {"template-id": "atrei-x", "info": {"severity": "unknown"}, "host": "example.com"}
+            ),
+            json.dumps({"not": "a match"}),
+            "",
+        ]
+    )
+    parsed = parse_output("nuclei", stdout)
+    assert parsed["count"] == 2
+    first = parsed["matches"][0]  # type: ignore[index]
+    assert first == {
+        "template_id": "atrei-exposed-env",
+        "name": "Exposed Environment File",
+        "severity": "high",
+        "matched_at": "http://example.com/.env",
+        "matcher": "env-file",
+        "cwe_ids": [538],
+    }
+    second = parsed["matches"][1]  # type: ignore[index]
+    assert second["template_id"] == "atrei-x" and second["matched_at"] == "example.com"
+    assert parse_output("nuclei", "garbage") == {"matches": [], "count": 0}
 
 
 def test_parse_output_unknown_tool_and_bad_payloads() -> None:

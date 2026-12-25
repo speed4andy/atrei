@@ -92,6 +92,13 @@ class LabHandler(BaseHTTPRequestHandler):
             )
         elif path == "/secret":
             self._respond(200, "TOP-SECRET-LAB-DATA")
+        elif path == "/.env":
+            # Non-sensitive lab fixture for the bundled nuclei template (content is fake).
+            self._respond(
+                200,
+                "APP_NAME=atrei-lab\nDB_PASSWORD=lab-not-a-real-secret\n",
+                {"Content-Type": "text/plain; charset=utf-8"},
+            )
         elif path == "/redirect-out":
             self._respond(302, "", {"Location": f"http://out-of-scope.example:{port}/secret"})
         elif path == "/redirect-metadata":

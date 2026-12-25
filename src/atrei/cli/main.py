@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated, Any
 
 import typer
@@ -21,8 +22,9 @@ from atrei.api.app import create_app, is_loopback_host
 from atrei.audit import AuditService
 from atrei.config import Settings, get_settings
 from atrei.db.migrate import run_migrations
-from atrei.db.models import Run, User
+from atrei.db.models import Evidence, Finding, Report, Run, User
 from atrei.db.session import create_db_engine, make_session_factory
+from atrei.findings.rules import FINDING_SEVERITIES, FINDING_STATUSES
 from atrei.policy.classify import classify_shell
 from atrei.policy.engine import PolicyEngine
 from atrei.policy.models import Action, ActionClass, PolicyContext, ScopeSpec, Verdict
@@ -34,6 +36,27 @@ from atrei.runtime import (
     ensure_egress_network,
     remove_containers_for_run,
     runtime_status,
+)
+from atrei.services.evidence import (
+    EvidenceNotFound,
+    list_evidence,
+    read_evidence_content,
+    verify_evidence_blob,
+)
+from atrei.services.findings import (
+    FindingConflict,
+    FindingValidationError,
+    cwe_label,
+    set_finding_status,
+)
+from atrei.services.reports import (
+    REPORT_FORMATS,
+    REPORT_LANGUAGES,
+    ReportError,
+    ReportNotFound,
+    generate_report,
+    list_reports,
+    read_report_file,
 )
 from atrei.services.runs import (
     RUN_STATUSES,
@@ -57,10 +80,16 @@ policy_app = typer.Typer(help="Evaluate proposed actions against the determinist
 db_app = typer.Typer(help="Database migrations and diagnostics.")
 runtime_app = typer.Typer(help="Sandbox runtime images, networks and health.")
 runs_app = typer.Typer(help="Scoped recon runs executed in sandboxed workers.")
+findings_app = typer.Typer(help="Evidence-backed findings: list, inspect and triage.")
+evidence_app = typer.Typer(help="Content-addressed evidence store.")
+report_app = typer.Typer(help="Czech/English HTML + JSON reports.")
 app.add_typer(policy_app, name="policy")
 app.add_typer(db_app, name="db")
 app.add_typer(runtime_app, name="runtime")
 app.add_typer(runs_app, name="runs")
+app.add_typer(findings_app, name="findings")
+app.add_typer(evidence_app, name="evidence")
+app.add_typer(report_app, name="report")
 
 
 def _version_callback(value: bool) -> None:
@@ -638,6 +667,420 @@ def runs_cancel(run_id: Annotated[str, typer.Argument(help="Run id.")]) -> None:
     with contextlib.suppress(DockerError):
         remove_containers_for_run(settings, run_id)
     typer.secho(f"Cancellation requested for run {run_id}.", fg="yellow")
+
+
+# --------------------------------------------------------------------------- findings + reports
+
+
+def _storage_context() -> tuple[Settings, sessionmaker[Session], AuditService]:
+    settings = get_settings()
+    settings.ensure_dirs()
+    run_migrations(settings.resolved_database_url)
+    engine = create_db_engine(settings.resolved_database_url)
+    session_factory = make_session_factory(engine)
+    audit = AuditService(session_factory)
+    return settings, session_factory, audit
+
+
+def _finding_dict(finding: Finding, *, detail: bool = False) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "id": finding.id,
+        "engagement_id": finding.engagement_id,
+        "title": finding.title,
+        "severity": finding.severity,
+        "status": finding.status,
+        "category": finding.category,
+        "asset": finding.asset,
+        "parameter": finding.parameter,
+        "cwe": cwe_label(finding.cwe_id),
+        "cvss_score": finding.cvss_score,
+        "cvss_vector": finding.cvss_vector,
+        "confidence": finding.confidence,
+        "proof_requirement": finding.proof_requirement,
+        "verified_at": finding.verified_at.isoformat() if finding.verified_at else None,
+        "verified_by": finding.verified_by,
+        "verification_reason": finding.verification_reason,
+        "first_seen_at": finding.first_seen_at.isoformat() if finding.first_seen_at else None,
+        "last_seen_at": finding.last_seen_at.isoformat() if finding.last_seen_at else None,
+    }
+    if detail:
+        payload["description"] = finding.description
+        payload["remediation"] = finding.remediation
+        payload["evidence"] = [
+            {
+                "evidence_id": link.evidence.id if link.evidence else link.evidence_id,
+                "title": link.evidence.title if link.evidence else "",
+                "kind": link.evidence.kind if link.evidence else "",
+                "relation": link.relation,
+                "sha256": link.evidence.sha256 if link.evidence else "",
+            }
+            for link in finding.evidence_links
+        ]
+        payload["events"] = [
+            {
+                "ts": event.ts.isoformat() if event.ts else None,
+                "event": event.event,
+                "actor": event.actor,
+                "from_status": event.from_status,
+                "to_status": event.to_status,
+                "note": event.note,
+            }
+            for event in finding.events
+        ]
+    return payload
+
+
+@findings_app.command("list")
+def findings_list(
+    engagement_id: Annotated[
+        str | None, typer.Option("--engagement", "-e", help="Filter by engagement id.")
+    ] = None,
+    status_filter: Annotated[str | None, typer.Option("--status", help="Filter by status.")] = None,
+    severity: Annotated[str | None, typer.Option("--severity", help="Filter by severity.")] = None,
+    limit: Annotated[int, typer.Option("--limit", "-n", min=1, max=500)] = 100,
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """List evidence-backed findings."""
+    if status_filter is not None and status_filter not in FINDING_STATUSES:
+        typer.secho(f"Unknown status '{status_filter}'.", fg="red", err=True)
+        raise typer.Exit(code=2)
+    if severity is not None and severity not in FINDING_SEVERITIES:
+        typer.secho(f"Unknown severity '{severity}'.", fg="red", err=True)
+        raise typer.Exit(code=2)
+    _settings, session_factory, _audit = _storage_context()
+    with session_factory() as session:
+        query = (
+            select(Finding).order_by(Finding.last_seen_at.desc(), Finding.id.desc()).limit(limit)
+        )
+        if engagement_id:
+            query = query.where(Finding.engagement_id == engagement_id)
+        if status_filter:
+            query = query.where(Finding.status == status_filter)
+        if severity:
+            query = query.where(Finding.severity == severity)
+        items = [_finding_dict(finding) for finding in session.scalars(query).all()]
+    if emit_json:
+        typer.echo(json.dumps(items, indent=2))
+        return
+    if not items:
+        typer.echo("No findings found.")
+        return
+    for item in items:
+        cwe = item["cwe"] or "-"
+        cvss = item["cvss_score"] if item["cvss_score"] is not None else "-"
+        typer.echo(
+            f"{item['id']}  {item['severity']:<8} {item['status']:<26} {cwe:<8} cvss={cvss}  "
+            f"{item['title'][:70]}"
+        )
+
+
+@findings_app.command("show")
+def findings_show(
+    finding_id: Annotated[str, typer.Argument(help="Finding id.")],
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """Show a finding with evidence links and history."""
+    _settings, session_factory, _audit = _storage_context()
+    with session_factory() as session:
+        finding = session.get(Finding, finding_id)
+        if finding is None:
+            typer.secho(f"Finding '{finding_id}' not found.", fg="red", err=True)
+            raise typer.Exit(code=1)
+        payload = _finding_dict(finding, detail=True)
+    if emit_json:
+        typer.echo(json.dumps(payload, indent=2))
+        return
+    typer.secho(f"{payload['title']}  [{payload['severity']} / {payload['status']}]", bold=True)
+    typer.echo(f"  id          : {payload['id']}")
+    typer.echo(f"  engagement  : {payload['engagement_id']}")
+    typer.echo(
+        f"  asset       : {payload['asset']}"
+        + (f" ({payload['parameter']})" if payload["parameter"] else "")
+    )
+    score = payload["cvss_score"] if payload["cvss_score"] is not None else "-"
+    vector = f"  {payload['cvss_vector']}" if payload["cvss_vector"] else ""
+    typer.echo(f"  cwe / cvss  : {payload['cwe'] or '-'} / {score}{vector}")
+    typer.echo(f"  verification: {payload['verification_reason'] or '-'}")
+    if payload["verified_at"]:
+        typer.echo(f"  verified    : {payload['verified_at']} by {payload['verified_by']}")
+    if payload["description"]:
+        typer.echo(f"  description : {payload['description']}")
+    typer.echo("  evidence:")
+    for item in payload["evidence"]:
+        digest = item["sha256"][:12]
+        typer.echo(f"    - {item['kind']} [{item['relation']}] {item['title']}  sha256={digest}…")
+    typer.echo("  history:")
+    for event in payload["events"]:
+        change = f"{event['from_status'] or '-'} -> {event['to_status'] or '-'}"
+        note = event["note"][:60]
+        typer.echo(f"    {event['ts']}  {event['event']:<14} {event['actor']:<10} {change}  {note}")
+
+
+@findings_app.command("status")
+def findings_status(
+    finding_id: Annotated[str, typer.Argument(help="Finding id.")],
+    status: Annotated[str, typer.Option("--status", "-s", help="New status.")],
+    note: Annotated[str, typer.Option("--note", help="Operator note for the history.")] = "",
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """Triage a finding (false_positive, accepted_risk, fixed, open, verified, ...)."""
+    _settings, session_factory, audit = _storage_context()
+    with session_factory() as session:
+        finding = session.get(Finding, finding_id)
+        if finding is None:
+            typer.secho(f"Finding '{finding_id}' not found.", fg="red", err=True)
+            raise typer.Exit(code=1)
+        previous = finding.status
+        try:
+            updated = set_finding_status(session, finding, status, note=note, actor="cli")
+        except FindingConflict as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(code=2) from exc
+        except FindingValidationError as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(code=2) from exc
+        payload = _finding_dict(updated, detail=True)
+    if updated.status != previous:
+        audit.record(
+            "cli",
+            "finding.verified" if status == "verified" else "finding.status_changed",
+            subject=updated.id,
+            details={"from_status": previous, "to_status": updated.status, "note": note},
+        )
+    if emit_json:
+        typer.echo(json.dumps(payload, indent=2))
+    else:
+        typer.secho(f"Finding {updated.id}: {previous} -> {updated.status}", bold=True)
+        typer.echo(f"  verification: {payload['verification_reason']}")
+
+
+@evidence_app.command("list")
+def evidence_list(
+    engagement_id: Annotated[
+        str | None, typer.Option("--engagement", "-e", help="Filter by engagement id.")
+    ] = None,
+    finding_id: Annotated[
+        str | None, typer.Option("--finding", help="Only evidence linked to this finding.")
+    ] = None,
+    kind: Annotated[str | None, typer.Option("--kind", help="Filter by evidence kind.")] = None,
+    limit: Annotated[int, typer.Option("--limit", "-n", min=1, max=500)] = 50,
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """List stored evidence metadata."""
+    _settings, session_factory, _audit = _storage_context()
+    with session_factory() as session:
+        rows, total = list_evidence(
+            session,
+            engagement_id=engagement_id,
+            finding_id=finding_id,
+            kind=kind,
+            limit=limit,
+        )
+        items: list[dict[str, Any]] = [
+            {
+                "id": row.id,
+                "engagement_id": row.engagement_id,
+                "run_id": row.run_id,
+                "kind": row.kind,
+                "title": row.title,
+                "sha256": row.sha256,
+                "size_bytes": row.size_bytes,
+                "redacted": row.redacted,
+                "redactions": list(row.redactions or []),
+                "source": row.source,
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+            }
+            for row in rows
+        ]
+    if emit_json:
+        typer.echo(json.dumps({"total": total, "items": items}, indent=2))
+        return
+    if not items:
+        typer.echo("No evidence found.")
+        return
+    for item in items:
+        typer.echo(
+            f"{item['id']}  {item['kind']:<14} {item['size_bytes']:>8} B  "
+            f"sha256={item['sha256'][:12]}…  {item['title'][:60]}"
+        )
+
+
+@evidence_app.command("verify")
+def evidence_verify(
+    evidence_id: Annotated[str, typer.Argument(help="Evidence id.")],
+) -> None:
+    """Recompute the stored blob hash and compare it with the database."""
+    settings, session_factory, _audit = _storage_context()
+    with session_factory() as session:
+        evidence = session.get(Evidence, evidence_id)
+        if evidence is None:
+            typer.secho(f"Evidence '{evidence_id}' not found.", fg="red", err=True)
+            raise typer.Exit(code=1)
+        result = verify_evidence_blob(settings.evidence_dir, evidence)
+        title = evidence.title
+    if result.valid:
+        typer.secho(f"[OK  ] {title}: sha256 and size match the stored blob.", fg="green")
+        return
+    if not result.exists:
+        typer.secho(f"[FAIL] {title}: evidence blob is missing from the store.", fg="red")
+    else:
+        expected = result.expected_sha256[:16]
+        actual = (result.actual_sha256 or "")[:16]
+        typer.secho(
+            f"[FAIL] {title}: blob content does not match (expected {expected}, actual {actual}).",
+            fg="red",
+        )
+    raise typer.Exit(code=1)
+
+
+@evidence_app.command("show")
+def evidence_show(
+    evidence_id: Annotated[str, typer.Argument(help="Evidence id.")],
+) -> None:
+    """Print the stored, redacted evidence content."""
+    settings, session_factory, _audit = _storage_context()
+    with session_factory() as session:
+        evidence = session.get(Evidence, evidence_id)
+        if evidence is None:
+            typer.secho(f"Evidence '{evidence_id}' not found.", fg="red", err=True)
+            raise typer.Exit(code=1)
+        try:
+            content = read_evidence_content(settings.evidence_dir, evidence)
+        except EvidenceNotFound as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(code=1) from exc
+    typer.echo(content)
+
+
+@report_app.command("generate")
+def report_generate(
+    engagement_id: Annotated[str, typer.Argument(help="Engagement id.")],
+    language: Annotated[
+        str, typer.Option("--language", "-l", help="Report language: cs or en.")
+    ] = "cs",
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """Render and store an HTML + JSON report snapshot."""
+    if language not in REPORT_LANGUAGES:
+        typer.secho(f"Unsupported language '{language}' (choose from: cs, en).", fg="red", err=True)
+        raise typer.Exit(code=2)
+    settings, session_factory, audit = _storage_context()
+    with session_factory() as session:
+        try:
+            report = generate_report(
+                session,
+                settings,
+                engagement_id=engagement_id,
+                language=language,
+                generated_by="cli",
+            )
+        except ReportNotFound as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(code=1) from exc
+        except ReportError as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(code=2) from exc
+        payload = {
+            "id": report.id,
+            "engagement_id": report.engagement_id,
+            "language": report.language,
+            "title": report.title,
+            "finding_count": report.finding_count,
+            "verified_count": report.verified_count,
+            "html_sha256": report.html_sha256,
+            "json_sha256": report.json_sha256,
+        }
+    audit.record(
+        "cli",
+        "report.generated",
+        subject=report.id,
+        details={
+            "engagement_id": report.engagement_id,
+            "language": report.language,
+            "finding_count": report.finding_count,
+            "verified_count": report.verified_count,
+            "html_sha256": report.html_sha256,
+            "json_sha256": report.json_sha256,
+        },
+    )
+    if emit_json:
+        typer.echo(json.dumps(payload, indent=2))
+        return
+    typer.secho(f"Report {report.id} generated ({report.language}).", bold=True)
+    typer.echo(f"  findings: {report.finding_count} (verified {report.verified_count})")
+    typer.echo(f"  html sha256: {report.html_sha256}")
+    typer.echo(f"  json sha256: {report.json_sha256}")
+    typer.echo(
+        f"  download with: atrei report download {report.id} --format html --output report.html"
+    )
+
+
+@report_app.command("list")
+def report_list(
+    engagement_id: Annotated[
+        str | None, typer.Option("--engagement", "-e", help="Filter by engagement id.")
+    ] = None,
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """List generated report snapshots."""
+    _settings, session_factory, _audit = _storage_context()
+    with session_factory() as session:
+        rows, total = list_reports(session, engagement_id=engagement_id)
+        items: list[dict[str, Any]] = [
+            {
+                "id": row.id,
+                "engagement_id": row.engagement_id,
+                "language": row.language,
+                "title": row.title,
+                "finding_count": row.finding_count,
+                "verified_count": row.verified_count,
+                "expected_sha256": row.html_sha256,
+                "generated_by": row.generated_by,
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+            }
+            for row in rows
+        ]
+    if emit_json:
+        typer.echo(json.dumps({"total": total, "items": items}, indent=2))
+        return
+    if not items:
+        typer.echo("No reports found.")
+        return
+    for item in items:
+        typer.echo(
+            f"{item['id']}  {item['language']}  findings={item['finding_count']} "
+            f"(verified={item['verified_count']})  {item['created_at']}  {item['title'][:60]}"
+        )
+
+
+@report_app.command("download")
+def report_download(
+    report_id: Annotated[str, typer.Argument(help="Report id.")],
+    format: Annotated[str, typer.Option("--format", "-f", help="html or json.")] = "html",
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write to this file instead of stdout.")
+    ] = None,
+) -> None:
+    """Print or save a stored report file."""
+    if format not in REPORT_FORMATS:
+        typer.secho(f"Unsupported format '{format}' (choose from: html, json).", fg="red", err=True)
+        raise typer.Exit(code=2)
+    settings, session_factory, _audit = _storage_context()
+    with session_factory() as session:
+        report = session.get(Report, report_id)
+        if report is None:
+            typer.secho(f"Report '{report_id}' not found.", fg="red", err=True)
+            raise typer.Exit(code=1)
+        try:
+            data = read_report_file(settings, report, format)
+        except (ReportNotFound, ReportError) as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(code=1) from exc
+    if output is not None:
+        output.write_bytes(data)
+        typer.secho(f"Saved {format} report to {output}", fg="green")
+    else:
+        typer.echo(data.decode("utf-8", errors="replace"), nl=False)
 
 
 if __name__ == "__main__":  # pragma: no cover

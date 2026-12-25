@@ -11,9 +11,15 @@ import {
   authedStatus,
   egressListFixture,
   engagementFixture,
+  evidenceContentFixture,
+  evidenceVerificationFixture,
+  findingDetailFixture,
+  findingFixture,
+  findingListFixture,
   mockFetch,
   policyRulesFixture,
   renderApp,
+  reportFixture,
   runDetailFixture,
   runFixture,
   runTaskFixture,
@@ -22,6 +28,7 @@ import {
   toolCatalogFixture,
   type ApiHandler,
 } from "./test/utils";
+import type { FindingEvent, FindingStatus, ReportOut } from "./lib/types";
 
 const HEALTH = {
   status: "ok",
@@ -748,5 +755,303 @@ describe("recon runs", () => {
     expect(await screen.findByText("Sandbox runtime images are not built")).toBeInTheDocument();
     expect(postAttempts).toBe(1);
     expect(calls.some((call) => call.method === "POST" && call.path === "/api/v1/runs")).toBe(true);
+  });
+});
+
+describe("findings and reports", () => {
+  it("shows evidence-backed findings, triage, evidence verification and report generation", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/engagements";
+
+    let status: FindingStatus = "verified";
+    const events: FindingEvent[] = findingDetailFixture().events.map((event) => ({ ...event }));
+    let reports: ReportOut[] = [];
+    const statusPosts: unknown[] = [];
+    const reportPosts: unknown[] = [];
+
+    const countsFor = (current: FindingStatus) => ({
+      by_severity: { critical: 0, high: 0, medium: 1, low: 0, info: 0 },
+      by_status: {
+        open: 0,
+        verified: current === "verified" ? 1 : 0,
+        needs_manual_verification: 0,
+        false_positive: 0,
+        accepted_risk: current === "accepted_risk" ? 1 : 0,
+        fixed: 0,
+      },
+    });
+    const detailFor = () =>
+      findingDetailFixture({ status, events: events.map((event) => ({ ...event })) });
+
+    const calls = mockFetch(
+      baseHandlers({
+        "GET /api/v1/engagements": () => ({
+          body: { items: [engagementFixture({ allowed_tools: ["curl"] })], total: 1 },
+        }),
+        "GET /api/v1/findings": () => ({
+          body: findingListFixture({ items: [findingFixture({ status })], ...countsFor(status) }),
+        }),
+        "GET /api/v1/findings/finding-1": () => ({ body: detailFor() }),
+        "POST /api/v1/findings/finding-1/status": (call) => {
+          const body = call.body as { status: FindingStatus; note?: string };
+          statusPosts.push(call.body);
+          const previous = status;
+          status = body.status === "open" ? "verified" : body.status;
+          events.push({
+            id: events.length + 1,
+            ts: "2026-01-02T10:20:00Z",
+            event: status === "verified" ? "verified" : "status_changed",
+            actor: "operator",
+            from_status: previous,
+            to_status: status,
+            note: body.note ?? "",
+          });
+          return { body: detailFor() };
+        },
+        "GET /api/v1/evidence/ev-1/content": () => ({ body: evidenceContentFixture }),
+        "GET /api/v1/evidence/ev-1/verify": () => ({ body: evidenceVerificationFixture }),
+        "GET /api/v1/reports": () => ({ body: { items: reports, total: reports.length } }),
+        "POST /api/v1/reports": (call) => {
+          const body = call.body as { engagement_id: string; language: "cs" | "en" };
+          reportPosts.push(call.body);
+          const created = reportFixture({
+            id: `rep-${reports.length + 1}`,
+            language: body.language,
+            title: body.language === "cs" ? "Bezpečnostní report - Acme external" : "Security report - Acme external",
+          });
+          reports = [created, ...reports];
+          return { status: 201, body: created };
+        },
+      }),
+    );
+
+    renderApp();
+    expect(await screen.findByText("Acme external")).toBeInTheDocument();
+    const card = screen.getByText("Acme external").closest("article") as HTMLElement;
+    expect(screen.getByRole("button", { name: "Recon runs" })).toBeInTheDocument();
+    await user.click(within(card).getByRole("button", { name: "Findings" }));
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Findings" })).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/findings");
+    await waitFor(() =>
+      expect(screen.getAllByText("Missing Content-Security-Policy header").length).toBeGreaterThanOrEqual(2),
+    );
+
+    // Detail panel: CWE/CVSS metadata, verification reason, proof evidence and history.
+    const detailPanel = screen.getByRole("region", { name: "Finding detail" });
+    const detail = within(detailPanel);
+    expect(detail.getByText("CWE-693")).toBeInTheDocument();
+    expect(detail.getByText("CVSS v3.1")).toBeInTheDocument();
+    expect(detail.getByText("CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N")).toBeInTheDocument();
+    expect(detail.getByText("Missing Content-Security-Policy header", { selector: "h3" })).toBeInTheDocument();
+    expect(detail.getByTestId("verification-reason")).toHaveTextContent(
+      "Backed by linked proof evidence (http_exchange)",
+    );
+    expect(detail.getByText("curl response — http://example.com/")).toBeInTheDocument();
+    expect(detail.getByText("Proof")).toBeInTheDocument();
+    expect(detail.getByText("Evidence linked")).toBeInTheDocument();
+    expect(detail.getByText("Linked http_exchange evidence (proof).")).toBeInTheDocument();
+
+    // Evidence content is fetched only on demand and shows the redacted blob.
+    expect(calls.some((call) => call.path.includes("/content"))).toBe(false);
+    await user.click(detail.getByRole("button", { name: "Show content" }));
+    const content = await screen.findByTestId("evidence-content");
+    expect(within(content).getByText(/Authorization: \[REDACTED\]/)).toBeInTheDocument();
+    expect(within(content).getByText(/HTTP\/1\.1 200 OK/)).toBeInTheDocument();
+    expect(calls.some((call) => call.method === "GET" && call.path === "/api/v1/evidence/ev-1/content")).toBe(true);
+    await user.click(detail.getByRole("button", { name: "Hide content" }));
+    expect(screen.queryByTestId("evidence-content")).toBeNull();
+
+    // Integrity verification of the stored blob.
+    await user.click(detail.getByRole("button", { name: "Verify integrity" }));
+    expect(
+      await detail.findByText("Integrity OK – hash and size match the stored blob."),
+    ).toBeInTheDocument();
+    expect(calls.some((call) => call.path === "/api/v1/evidence/ev-1/verify")).toBe(true);
+
+    // Triage: accept risk with a note, then reopen -> status re-derives from evidence.
+    const triageButtons = within(detailPanel);
+    expect(triageButtons.queryByRole("button", { name: "Reopen" })).toBeNull();
+    await user.type(screen.getByLabelText("Triage note"), "Compensating control");
+    await user.click(screen.getByRole("button", { name: "Accept risk" }));
+    expect(await screen.findByText('Finding status changed to "Accepted risk".')).toBeInTheDocument();
+    expect(statusPosts).toEqual([{ status: "accepted_risk", note: "Compensating control" }]);
+    await waitFor(() =>
+      expect(within(detailPanel).getAllByText("Accepted risk").length).toBeGreaterThanOrEqual(1),
+    );
+    const findingRow = screen.getByRole("button", {
+      name: "Show finding detail Missing Content-Security-Policy header",
+    });
+    expect(findingRow).toHaveTextContent("Accepted risk");
+    expect(screen.getByRole("button", { name: "Reopen" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "False positive" })).toBeNull();
+    expect(within(detailPanel).getByText("Compensating control")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Reopen" }));
+    expect(statusPosts).toEqual([
+      { status: "accepted_risk", note: "Compensating control" },
+      { status: "open" },
+    ]);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull());
+    expect(screen.getAllByText("Verified").length).toBeGreaterThanOrEqual(2);
+
+    // Reports: generate Czech and English snapshots; download links point at the API.
+    expect(await screen.findByText("No reports generated yet.")).toBeInTheDocument();
+    expect(calls.some((call) => call.path === "/api/v1/reports?limit=50&engagement_id=eng-1")).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Generate report (CS)" }));
+    expect(await screen.findByText("Report generated.")).toBeInTheDocument();
+    expect(reportPosts).toEqual([{ engagement_id: "eng-1", language: "cs" }]);
+    const openLink = await screen.findByRole("link", { name: "Open HTML" });
+    expect(openLink).toHaveAttribute("href", "/api/v1/reports/rep-1/download?format=html");
+    expect(openLink).toHaveAttribute("target", "_blank");
+    expect(screen.getByRole("link", { name: "Download HTML" })).toHaveAttribute(
+      "href",
+      "/api/v1/reports/rep-1/download?format=html&download=true",
+    );
+    expect(screen.getByRole("link", { name: "JSON" })).toHaveAttribute(
+      "href",
+      "/api/v1/reports/rep-1/download?format=json&download=true",
+    );
+    expect(screen.getByText(/Findings 1 · verified 1/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Generate report (EN)" }));
+    await waitFor(() => expect(reportPosts).toHaveLength(2));
+    expect(reportPosts[1]).toEqual({ engagement_id: "eng-1", language: "en" });
+    await waitFor(() => expect(screen.getAllByRole("link", { name: "Open HTML" })).toHaveLength(2));
+    expect(screen.getByText("Security report - Acme external")).toBeInTheDocument();
+    expect(calls.some((call) => call.method === "POST" && call.path === "/api/v1/reports")).toBe(true);
+  });
+
+  it("filters findings by engagement, status and severity", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/findings";
+
+    const first = findingFixture();
+    const second = findingFixture({
+      id: "finding-2",
+      title: "Exposed environment file",
+      severity: "critical",
+      status: "open",
+      category: "exposure",
+      asset: "http://example.com/.env",
+      parameter: null,
+      cwe_id: 538,
+      cwe: "CWE-538",
+      cvss_score: 7.5,
+      source_tool: "nuclei",
+    });
+    const calls = mockFetch(
+      baseHandlers({
+        "GET /api/v1/engagements": () => ({
+          body: { items: [engagementFixture()], total: 1 },
+        }),
+        "GET /api/v1/findings": (call) => {
+          const url = new URL(call.path, "http://localhost");
+          const engagementId = url.searchParams.get("engagement_id");
+          const status = url.searchParams.get("status");
+          const severity = url.searchParams.get("severity");
+          let items = engagementId ? [first, second] : [second, first];
+          if (status) {
+            items = items.filter((item) => item.status === status);
+          }
+          if (severity) {
+            items = items.filter((item) => item.severity === severity);
+          }
+          return {
+            body: {
+              items,
+              total: items.length,
+              by_severity: { critical: 1, high: 0, medium: 1, low: 0, info: 0 },
+              by_status: {
+                open: 1,
+                verified: 1,
+                needs_manual_verification: 0,
+                false_positive: 0,
+                accepted_risk: 0,
+                fixed: 0,
+              },
+            },
+          };
+        },
+        "GET /api/v1/findings/finding-1": () => ({ body: findingDetailFixture() }),
+        "GET /api/v1/findings/finding-2": () => ({
+          body: findingDetailFixture({ ...second, evidence: [], events: [] }),
+        }),
+        "GET /api/v1/reports": () => ({ body: { items: [], total: 0 } }),
+      }),
+    );
+
+    renderApp();
+    expect(await screen.findByRole("heading", { level: 1, name: "Findings" })).toBeInTheDocument();
+    expect((await screen.findAllByText("Exposed environment file")).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole("tab", { name: /Open/ })).toHaveTextContent("1");
+    expect(screen.getByRole("tab", { name: /Verified/ })).toHaveTextContent("1");
+    expect(screen.getByRole("option", { name: "Critical (1)" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Medium (1)" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Generate report (CS)" })).toBeNull();
+    expect(screen.getByText("Select an engagement to generate a report.")).toBeInTheDocument();
+
+    await user.selectOptions(await screen.findByLabelText("Engagement"), "eng-1");
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (call) =>
+            call.method === "GET" &&
+            call.path === "/api/v1/findings?engagement_id=eng-1&limit=200",
+        ),
+      ).toBe(true),
+    );
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (call) => call.method === "GET" && call.path === "/api/v1/reports?limit=50&engagement_id=eng-1",
+        ),
+      ).toBe(true),
+    );
+    expect(await screen.findByRole("button", { name: "Generate report (CS)" })).toBeInTheDocument();
+
+    // Status tab filters server-side.
+    await user.click(screen.getByRole("tab", { name: /Open/ }));
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (call) =>
+            call.path === "/api/v1/findings?engagement_id=eng-1&status=open&limit=200",
+        ),
+      ).toBe(true),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Missing Content-Security-Policy header")).toBeNull(),
+    );
+    expect((await screen.findAllByText("Exposed environment file")).length).toBeGreaterThanOrEqual(1);
+
+    // Severity select combines with the status filter (only the critical open finding remains).
+    await user.selectOptions(screen.getByLabelText("Severity"), "critical");
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (call) =>
+            call.path ===
+            "/api/v1/findings?engagement_id=eng-1&status=open&severity=critical&limit=200",
+        ),
+      ).toBe(true),
+    );
+    expect(screen.getByRole("option", { name: "Critical (1)" })).toBeInTheDocument();
+
+    // A status with no matching findings shows the empty state and clears the detail panel.
+    await user.click(screen.getByRole("tab", { name: /Fixed/ }));
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (call) =>
+            call.path ===
+            "/api/v1/findings?engagement_id=eng-1&status=fixed&severity=critical&limit=200",
+        ),
+      ).toBe(true),
+    );
+    expect(await screen.findByText("No findings yet")).toBeInTheDocument();
+    expect(screen.queryByText("Exposed environment file")).toBeNull();
+    expect(screen.getByText("Select a finding from the list.")).toBeInTheDocument();
   });
 });

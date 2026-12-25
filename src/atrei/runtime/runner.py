@@ -22,11 +22,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from atrei.audit import AuditService
 from atrei.config import Settings
-from atrei.db.models import Engagement, Run, RunTask, utcnow
+from atrei.db.models import Engagement, Evidence, Run, RunTask, utcnow
 from atrei.gateway.config import GatewayConfig
 from atrei.policy.engine import PolicyEngine
 from atrei.policy.models import Action, Verdict
 from atrei.runtime import docker as dk
+from atrei.services.analyzers import AnalysisSummary, analyze_run
 from atrei.services.engagements import policy_context_from_engagement, scope_spec_from_engagement
 from atrei.services.runs import (
     TERMINAL_RUN_STATUSES,
@@ -135,11 +136,10 @@ class RunManager:
     def recover_stale(self) -> int:
         """Fail runs left queued/running by a previous server process and clean orphans."""
         now = utcnow()
-        stale_ids: list[str] = []
         with self.session_factory() as session:
             runs = session.scalars(select(Run).where(Run.status.in_(("queued", "running")))).all()
+            stale_ids = [run.id for run in runs]
             for run in runs:
-                stale_ids.append(run.id)
                 run.status = "failed"
                 run.error = "Run was interrupted by a server restart before it finished"
                 run.finished_at = now
@@ -153,24 +153,34 @@ class RunManager:
                         task.status = "skipped"
                         task.error = "interrupted by server restart"
             session.commit()
-            for run_id in stale_ids:
-                log_path = self.settings.runs_dir / run_id / "gateway" / "egress.jsonl"
-                with contextlib.suppress(Exception):
-                    import_egress_log(session, run_id, log_path)
-                with contextlib.suppress(Exception):
-                    allowed, denied = egress_counts(session, run_id)
-                    stale_run = session.get(Run, run_id)
-                    if stale_run is not None:
-                        stale_run.summary = {
-                            **(stale_run.summary or {}),
-                            "egress_allowed": allowed,
-                            "egress_denied": denied,
-                        }
-                        session.commit()
-        if stale_ids:
-            with contextlib.suppress(dk.DockerError):
-                if dk.docker_available(self.settings)[0]:
-                    dk.cleanup_orphaned_runtime(self.settings)
+        if not stale_ids:
+            return 0
+        for run_id in stale_ids:
+            log_path = self.settings.runs_dir / run_id / "gateway" / "egress.jsonl"
+            with contextlib.suppress(Exception), self.session_factory() as session:
+                import_egress_log(session, run_id, log_path)
+            with contextlib.suppress(Exception):
+                analyze_run(self.session_factory, self.settings, run_id, actor="recovery")
+            with contextlib.suppress(Exception), self.session_factory() as session:
+                allowed, denied = egress_counts(session, run_id)
+                evidence_count = int(
+                    session.scalar(
+                        select(func.count()).select_from(Evidence).where(Evidence.run_id == run_id)
+                    )
+                    or 0
+                )
+                stale_run = session.get(Run, run_id)
+                if stale_run is not None:
+                    stale_run.summary = {
+                        **(stale_run.summary or {}),
+                        "egress_allowed": allowed,
+                        "egress_denied": denied,
+                        "evidence_count": evidence_count,
+                    }
+                    session.commit()
+        with contextlib.suppress(dk.DockerError):
+            if dk.docker_available(self.settings)[0]:
+                dk.cleanup_orphaned_runtime(self.settings)
         return len(stale_ids)
 
     # ------------------------------------------------------------------ thread
@@ -655,9 +665,23 @@ class RunManager:
         now = utcnow()
         run_dir = self.settings.runs_dir / run_id
         log_path = run_dir / "gateway" / "egress.jsonl"
-        counts: dict[str, int] = {}
+        with self.session_factory() as session:
+            existing = session.get(Run, run_id)
+            if existing is None or existing.status in TERMINAL_RUN_STATUSES:
+                return
+
+        # Turn captured tool output into redacted evidence and findings before the run becomes
+        # terminal. Analysis problems must never prevent finalization.
+        analysis: AnalysisSummary | None = None
+        analysis_error: str | None = None
+        try:
+            analysis = analyze_run(self.session_factory, self.settings, run_id, actor="runtime")
+        except Exception as exc:  # pragma: no cover - defensive
+            analysis_error = f"{type(exc).__name__}: {exc}"[:300]
+
         final_status = status
         final_error = error
+        counts: dict[str, Any] = {}
         with self.session_factory() as session:
             run = session.get(Run, run_id)
             if run is None or run.status in TERMINAL_RUN_STATUSES:
@@ -669,6 +693,12 @@ class RunManager:
             except Exception:
                 session.rollback()
             allowed, denied = egress_counts(session, run_id)
+            evidence_count = int(
+                session.scalar(
+                    select(func.count()).select_from(Evidence).where(Evidence.run_id == run_id)
+                )
+                or 0
+            )
             for task in run.tasks:
                 if task.status == "running":
                     task.status = "failed"
@@ -690,8 +720,12 @@ class RunManager:
                 "tasks_skipped": skipped,
                 "egress_allowed": allowed,
                 "egress_denied": denied,
+                "evidence_count": evidence_count,
+                "findings_new": analysis.findings_created if analysis is not None else 0,
                 "duration_ms": int((time.monotonic() - started_monotonic) * 1000),
             }
+            if analysis_error:
+                counts["analysis_error"] = analysis_error
             run.status = final_status
             run.error = final_error
             run.finished_at = now

@@ -1,0 +1,33 @@
+id: atrei-exposed-git-config
+
+info:
+  name: Exposed Git Configuration
+  author: atrei
+  severity: medium
+  description: |
+    A version-control configuration file (.git/config) is publicly readable. Repository
+    metadata can reveal source code structure, remotes and sometimes embedded credentials.
+  remediation: |
+    Block access to .git/ at the web server or remove the repository from the web root.
+  classification:
+    cvss-metrics: CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N
+    cvss-score: 5.3
+    cwe-id:
+      - CWE-527
+  tags: atrei,exposure,git
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/.git/config"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: word
+        part: body
+        words:
+          - "[core]"
+          - "repositoryformatversion"
+        condition: and

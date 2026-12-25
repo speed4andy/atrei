@@ -14,8 +14,16 @@ import type {
   EgressDecision,
   EgressList,
   Engagement,
+  EvidenceContent,
+  EvidenceVerification,
+  Finding,
+  FindingDetail,
+  FindingEvent,
+  FindingEvidenceLink,
+  FindingList,
   PolicyDecision,
   PolicyRulesResponse,
+  ReportOut,
   Run,
   RunDetail,
   RunTask,
@@ -339,6 +347,169 @@ export function taskOutputFixture(overrides: Partial<TaskOutput> = {}): TaskOutp
     output_path: "tasks/task-1.stdout.txt",
     stdout: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<h1>Example</h1>",
     stderr: "",
+    ...overrides,
+  };
+}
+
+
+export function findingFixture(overrides: Partial<Finding> = {}): Finding {
+  return {
+    id: "finding-1",
+    engagement_id: "eng-1",
+    title: "Missing Content-Security-Policy header",
+    description: "The response does not define a Content-Security-Policy header.",
+    remediation: "Define a restrictive Content-Security-Policy.",
+    severity: "medium",
+    status: "verified",
+    category: "headers",
+    asset: "http://example.com",
+    parameter: "content-security-policy",
+    cwe_id: 693,
+    cwe: "CWE-693",
+    cvss_vector: "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
+    cvss_score: 3.1,
+    cvss_v4_vector: null,
+    confidence: "high",
+    proof_requirement: "http_exchange",
+    source_tool: "curl",
+    verification_reason:
+      "Backed by linked proof evidence (http_exchange) captured by the sandbox runtime.",
+    verified_at: "2026-01-02T10:00:05Z",
+    verified_by: "runtime",
+    first_seen_at: "2026-01-02T10:00:03Z",
+    last_seen_at: "2026-01-02T10:00:03Z",
+    created_at: "2026-01-02T10:00:03Z",
+    updated_at: "2026-01-02T10:00:05Z",
+    ...overrides,
+  };
+}
+
+export function findingEvidenceLinkFixture(
+  overrides: Partial<FindingEvidenceLink> = {},
+): FindingEvidenceLink {
+  return {
+    evidence_id: "ev-1",
+    title: "curl response — http://example.com/",
+    kind: "http_exchange",
+    relation: "proof",
+    sha256: "a".repeat(64),
+    size_bytes: 245,
+    redacted: true,
+    redactions: ["authorization_header"],
+    summary: "HTTP 200 from http://example.com/",
+    created_at: "2026-01-02T10:00:04Z",
+    ...overrides,
+  };
+}
+
+export function findingEventFixture(overrides: Partial<FindingEvent> = {}): FindingEvent {
+  return {
+    id: 1,
+    ts: "2026-01-02T10:00:03Z",
+    event: "created",
+    actor: "runtime",
+    from_status: null,
+    to_status: "open",
+    note: "",
+    ...overrides,
+  };
+}
+
+export function findingDetailFixture(overrides: Partial<FindingDetail> = {}): FindingDetail {
+  return {
+    ...findingFixture(),
+    details: { rule: "missing-csp", url: "http://example.com/", status_code: 200 },
+    evidence: [findingEvidenceLinkFixture()],
+    events: [
+      findingEventFixture(),
+      findingEventFixture({
+        id: 2,
+        ts: "2026-01-02T10:00:04Z",
+        event: "evidence_linked",
+        note: "Linked http_exchange evidence (proof).",
+      }),
+      findingEventFixture({
+        id: 3,
+        ts: "2026-01-02T10:00:05Z",
+        event: "verified",
+        to_status: "verified",
+        note: "Backed by linked proof evidence.",
+      }),
+    ],
+    ...overrides,
+  };
+}
+
+export function findingListFixture(overrides: Partial<FindingList> = {}): FindingList {
+  const items = overrides.items ?? [findingFixture()];
+  return {
+    items,
+    total: items.length,
+    by_severity: { critical: 0, high: 0, medium: items.length, low: 0, info: 0 },
+    by_status: {
+      open: 0,
+      verified: items.length,
+      needs_manual_verification: 0,
+      false_positive: 0,
+      accepted_risk: 0,
+      fixed: 0,
+    },
+    ...overrides,
+  };
+}
+
+export const evidenceContentFixture: EvidenceContent = {
+  id: "ev-1",
+  engagement_id: "eng-1",
+  run_id: "run-12345678",
+  run_task_id: "task-2",
+  kind: "http_exchange",
+  title: "curl response — http://example.com/",
+  summary: "HTTP 200 from http://example.com/",
+  sha256: "a".repeat(64),
+  size_bytes: 245,
+  content_type: "text/plain; charset=utf-8",
+  redacted: true,
+  redactions: ["authorization_header"],
+  source: "run:curl",
+  created_by: "runtime",
+  details: { tool: "curl", url: "http://example.com/", status_code: 200 },
+  created_at: "2026-01-02T10:00:04Z",
+  content:
+    "HTTP/1.1 200 OK\r\nAuthorization: [REDACTED]\r\nContent-Type: text/html\r\n\r\n<h1>Example</h1>",
+};
+
+export const evidenceVerificationFixture: EvidenceVerification = {
+  evidence_id: "ev-1",
+  valid: true,
+  exists: true,
+  expected_sha256: "a".repeat(64),
+  actual_sha256: "a".repeat(64),
+  expected_size: 245,
+  actual_size: 245,
+};
+
+export function reportFixture(overrides: Partial<ReportOut> = {}): ReportOut {
+  return {
+    id: "rep-1",
+    engagement_id: "eng-1",
+    language: "cs",
+    title: "Bezpečnostní report - Acme external",
+    finding_count: 1,
+    verified_count: 1,
+    severity_counts: { critical: 0, high: 0, medium: 1, low: 0, info: 0 },
+    status_counts: {
+      open: 0,
+      verified: 1,
+      needs_manual_verification: 0,
+      false_positive: 0,
+      accepted_risk: 0,
+      fixed: 0,
+    },
+    html_sha256: "b".repeat(64),
+    json_sha256: "c".repeat(64),
+    generated_by: "operator",
+    created_at: "2026-01-02T10:10:00Z",
     ...overrides,
   };
 }

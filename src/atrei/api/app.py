@@ -16,7 +16,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from atrei import __version__
 from atrei.api.deps import CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE
-from atrei.api.routes import audit, auth, engagements, policy, runs, system
+from atrei.api.routes import audit, auth, engagements, findings, policy, runs, system
 from atrei.audit import AuditService
 from atrei.config import Settings, get_settings
 from atrei.db.migrate import run_migrations
@@ -205,6 +205,9 @@ def create_app(
         audit.router,
         runs.tools_router,
         runs.router,
+        findings.evidence_router,
+        findings.findings_router,
+        findings.reports_router,
     ):
         app.include_router(router, prefix=API_PREFIX)
 

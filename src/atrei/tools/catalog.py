@@ -99,6 +99,18 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         requires_url=True,
         timeout_seconds=70,
     ),
+    "nuclei": ToolSpec(
+        name="nuclei",
+        title="Safe template checks (nuclei)",
+        description=(
+            "Runs ATREI's bundled non-destructive nuclei templates (exposed environment file, "
+            "VCS metadata, directory listing, phpinfo) through the gateway proxy. Fixed read-only "
+            "GET probes only; no fuzzing, no brute force, no OAST/interactsh."
+        ),
+        action_class=ActionClass.ACTIVE_CHECK,
+        requires_url=True,
+        timeout_seconds=110,
+    ),
     "subfinder": ToolSpec(
         name="subfinder",
         title="Passive subdomain lookup (subfinder)",
@@ -300,6 +312,33 @@ def build_invocation(
             argv.extend(["--top-ports", "20"])
         argv.extend(["-oX", "-", host])
         return ToolInvocation("nmap", argv, spec.timeout_seconds, host)
+    if tool == "nuclei":
+        url = target_url(target)
+        argv = [
+            "nuclei",
+            "-u",
+            url,
+            "-silent",
+            "-nc",
+            "-j",
+            "-duc",
+            "-ni",
+            "-pt",
+            "http",
+            "-t",
+            "/opt/atrei/nuclei-templates",
+            "-proxy",
+            proxy_url,
+            "-rl",
+            str(rate),
+            "-c",
+            "1",
+            "-timeout",
+            "10",
+            "-retries",
+            "0",
+        ]
+        return ToolInvocation("nuclei", argv, spec.timeout_seconds, url)
     if tool == "subfinder":
         host = target_hostname(target)
         argv = [
@@ -434,8 +473,50 @@ def _parse_subfinder(stdout: str) -> dict[str, object]:
     return {"subdomains": subdomains, "count": len(subdomains)}
 
 
+def _parse_nuclei(stdout: str) -> dict[str, object]:
+    matches: list[dict[str, object]] = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict) or not row.get("template-id"):
+            continue
+        raw_info = row.get("info")
+        info: dict[str, object] = raw_info if isinstance(raw_info, dict) else {}
+        raw_classification = info.get("classification")
+        classification: dict[str, object] = (
+            raw_classification if isinstance(raw_classification, dict) else {}
+        )
+        cwe_raw = classification.get("cwe-id")
+        cwe_values = cwe_raw if isinstance(cwe_raw, list) else [cwe_raw] if cwe_raw else []
+        cwe_ids = [
+            int(value)
+            for value in re.findall(
+                r"CWE-(\d+)", " ".join(str(item) for item in cwe_values), flags=re.IGNORECASE
+            )
+        ]
+        matches.append(
+            {
+                "template_id": str(row.get("template-id")),
+                "name": str(info.get("name") or ""),
+                "severity": str(info.get("severity") or "info").lower(),
+                "matched_at": str(row.get("matched-at") or row.get("host") or ""),
+                "matcher": str(row["matcher-name"]) if row.get("matcher-name") else None,
+                "cwe_ids": cwe_ids,
+            }
+        )
+        if len(matches) >= 100:
+            break
+    return {"matches": matches, "count": len(matches)}
+
+
 _PARSERS = {
     "curl": _parse_curl,
+    "nuclei": _parse_nuclei,
     "httpx": _parse_httpx,
     "katana": _parse_katana,
     "dig": _parse_dig,

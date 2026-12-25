@@ -3,7 +3,7 @@
 This document explains how to run ATREI safely and what to do when something looks wrong. See
 [THREAT_MODEL.md](THREAT_MODEL.md) for assets, adversaries and control rationale.
 
-## Supported deployment (M0–M1)
+## Supported deployment (M0–M2)
 
 - **Single operator, local machine.** Run `atrei serve` on loopback (`127.0.0.1:8787` by default)
   and open the console in a local browser.
@@ -67,6 +67,42 @@ Docker containers orchestrated by the local ATREI server:
   `atrei-egress` with the name prefix `atrei-e2e-lab-` and removes it afterwards; it never sends
   traffic to the public internet.
 
+## Evidence, findings and reports (M2)
+
+- **Evidence is redacted before it is stored.** Every captured tool output passes through
+  deterministic redaction rules (`src/atrei/redaction.py`): `Authorization`/`Proxy-Authorization`,
+  `Cookie`/`Set-Cookie`, API-key/session headers, bearer/basic tokens, JWTs, PEM private keys, URL
+  userinfo, secret-named query/form/JSON fields and `.env`-style assignments are replaced with
+  `[REDACTED]`. The rule labels that fired are stored with the evidence (`redactions`). Redaction
+  is best effort and pattern-based: treat `<data_dir>/evidence` and generated reports as
+  sensitive data with the same care as the database.
+- **Content-addressed, tamper-evident storage.** Evidence blobs live under
+  `<data_dir>/evidence/sha256/<aa>/<sha256>` (atomic writes, files `0600`, directories `0700`). The
+  SHA-256 and size describe the stored *redacted* content; `GET /api/v1/evidence/{id}/verify` and
+  `atrei evidence verify <id>` recompute them and fail if the blob was modified or removed. API
+  responses never expose the internal storage path.
+- **Verification rule is enforced in code.** A finding can be `verified` only when a linked
+  `proof` evidence has the kind required by `proof_requirement` (e.g. `http_exchange` for
+  header/cookie findings, `nuclei_match` for nuclei findings, `port_scan` for open ports). Linking
+  only supporting evidence yields `needs_manual_verification`; no evidence yields `open`. The API
+  refuses `POST /findings/{id}/status {"status": "verified"}` with `409` without proof evidence.
+  Operator triage (`false_positive`, `accepted_risk`, `fixed`) is never overwritten by later runs.
+- **Limited, safe automatic analysis.** The analyzers work offline on captured output (no extra
+  traffic): HTTP header/cookie checks, open-port exposure, sensitive crawl paths and matches from
+  the bundled nuclei templates. The nuclei template directory is fixed in the worker image
+  (`/opt/atrei/nuclei-templates`, three read-only GET templates authored in this repository);
+  nuclei runs with `-pt http -ni -duc -c 1 -retries 0` through the gateway proxy. There is no
+  arbitrary template upload, no fuzzing, no interactsh/OAST and no headless mode.
+- **Reports are snapshots, safely rendered.** Reports are generated from current findings into
+  self-contained HTML (inline CSS only, no scripts, no external resources, Jinja2 auto-escaping)
+  and a JSON document (`atrei.report.v1`), stored under `<data_dir>/reports/<engagement_id>/`
+  with mode `0600`; both files' SHA-256 are recorded in the `reports` row. The download endpoint
+  serves HTML with `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline';
+  img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` plus `nosniff`, and
+  uses `Content-Disposition: inline` for viewing or `attachment` for downloads.
+- **Manual evidence** (`POST /api/v1/evidence`, `kind: manual_note` and other kinds) is redacted
+  the same way; prefer attaching an excerpt over pasting full credentials.
+
 ## Authorization requirement
 
 Every engagement must reference an authorization record (`authorization_ref`), the authorizing
@@ -104,8 +140,10 @@ engagement.
 ## Audit log
 
 Every security-relevant event (setup, login success/failure, logout, engagement lifecycle,
-policy checks, run created/started/finished/cancel-requested) is appended to a hash-chained audit
-log. Each entry stores the previous entry hash
+policy checks, run created/started/finished/cancel-requested, manual evidence creation, manual
+finding creation/merge, evidence attachment, finding triage/verification, report generation) is
+appended to a hash-chained audit log. Automatic findings additionally keep a per-finding
+append-only history (`finding_events`) with actor and note. Each entry stores the previous entry hash
 and its own SHA-256 over canonical JSON. Editing, deleting or reordering rows breaks the chain and
 `/api/v1/audit/verify` (and the console’s Audit page) reports the first invalid entry. The audit
 log never stores passwords, session tokens or API keys. It contains client IPs and usernames.

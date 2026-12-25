@@ -3,6 +3,7 @@
 FROM projectdiscovery/httpx:latest AS httpx
 FROM projectdiscovery/katana:latest AS katana
 FROM projectdiscovery/subfinder:latest AS subfinder
+FROM projectdiscovery/nuclei:latest AS nuclei
 
 FROM python:3.12-slim
 
@@ -20,10 +21,13 @@ RUN apt-get update \
 COPY --from=httpx /usr/local/bin/httpx /usr/local/bin/httpx
 COPY --from=katana /usr/local/bin/katana /usr/local/bin/katana
 COPY --from=subfinder /usr/local/bin/subfinder /usr/local/bin/subfinder
+COPY --from=nuclei /usr/local/bin/nuclei /usr/local/bin/nuclei
 COPY docker/worker/worker.py /opt/atrei/worker.py
 COPY docker/worker/nmap-proxied.sh /opt/atrei/nmap-proxied
+COPY docker/worker/nuclei-templates /opt/atrei/nuclei-templates
 RUN chmod 755 /usr/local/bin/httpx /usr/local/bin/katana /usr/local/bin/subfinder \
-    /opt/atrei/worker.py /opt/atrei/nmap-proxied
+    /usr/local/bin/nuclei /opt/atrei/worker.py /opt/atrei/nmap-proxied \
+    && chmod -R a+rX /opt/atrei/nuclei-templates
 
 USER 10001:10001
 WORKDIR /tmp

@@ -7,8 +7,8 @@ commit on `main`.
 | --- | --- | --- |
 | M0 | Foundation: policy engine, auth, engagements, audit, API/CLI/UI skeleton, CI | ✅ done |
 | M1 | Sandbox runtime, egress gateway, baseline safe recon | ✅ done |
-| M2 | Evidence store, findings, verified proof, reports | 🚧 next |
-| M3 | Agent runtime: planner, workers, LLM profiles, budgets, approvals | ⏳ |
+| M2 | Evidence store, findings, verified proof, reports | ✅ done |
+| M3 | Agent runtime: planner, workers, LLM profiles, budgets, approvals | 🚧 next |
 | M4 | Web/API test coverage, OAST, session capture, coverage ledger | ⏳ |
 | M5 | MCP, skills pack, memory, notifications, exports, docs | ⏳ |
 | M6 | Hardening, security self-test, signed release 1.0 | ⏳ |
@@ -70,22 +70,52 @@ gateway.
 **Deferred to M2+:** `dnsx`, `nuclei`, safe `sqlmap` modes, evidence/findings/reports. Egress
 decisions are imported when a run finishes.
 
-## M2 — Evidence store, findings, verification, reports
+## M2 — Evidence store, findings, verification, reports (done)
 
 **Goal:** every claimed finding is backed by minimal, tamper-evident proof and produces a report.
 
-- Content-addressed evidence store under `<data_dir>/evidence`, metadata in DB, redaction of
-  cookies/auth headers/tokens.
-- Findings model: title, severity, CWE, CVSS v3.1/v4.0 vector, affected asset/parameter, confidence,
-  dedupe key, status (`open`, `verified`, `needs_manual_verification`, `false_positive`,
-  `accepted_risk`, `fixed`), retest history.
-- Verification rules: a finding is `verified` only when linked evidence satisfies the check type
-  (e.g. stored request/response pair, template match with matched-at). Invasive proof remains
-  `needs_manual_verification`.
-- Safe-active web checks: `nuclei` (non-destructive templates only), `sqlmap` in safe read-only
-  detection modes (no OS shell, no file read/write, no risk levels above allowed), header/TLS
-  checks.
-- Reports in Czech and English: HTML (printable) and JSON download; Jinja2 with auto-escaping.
+- [x] Content-addressed evidence store under `<data_dir>/evidence/sha256/...` with atomic writes
+      (`0600`), deterministic redaction before hashing (auth/cookie/API-key headers, bearer/basic
+      tokens, JWTs, PEM keys, URL userinfo, secret params/JSON/`.env` assignments), recorded
+      redaction labels, SHA-256 + size verification endpoint and CLI (`evidence verify`).
+- [x] Evidence kinds `http_exchange`, `nuclei_match`, `port_scan`, `crawl_result`, `tool_output`,
+      `manual_note`; `evidence` table, manual evidence API/CLI, redacted content viewer.
+- [x] Findings model (`findings`, `finding_evidence`, `finding_events`, migration
+      `0003_m2_evidence_findings`): title, description, remediation, severity, category,
+      asset/parameter, CWE id, CVSS v3.1 vector + computed base score (pure-Python calculator) or
+      explicit score, structurally validated CVSS v4.0 vector, confidence, proof requirement,
+      source tool, first/last seen, dedupe key unique per engagement.
+- [x] Verification rule in code: `verified` only with linked `proof` evidence of the required
+      kind; supporting-only evidence → `needs_manual_verification`; no evidence → `open`; API
+      returns `409` for `verified` without proof; triage statuses (`false_positive`,
+      `accepted_risk`, `fixed`) are protected from automated overwrites; reopen re-derives status;
+      append-only per-finding history + hash-chained audit events.
+- [x] Offline analyzers at run finalization (and stale-run recovery): `curl` HTTP header/cookie
+      findings with CWE/CVSS (verified via `http_exchange`), `nuclei` match findings from template
+      metadata (verified via `nuclei_match`), `nmap` open-port informational findings (verified via
+      `port_scan`), `katana` sensitive-path exposure findings (need `http_exchange`, or verified
+      when the same URL was captured by `curl` in the same run), `httpx`/`dig`/`subfinder` outputs
+      archived as `tool_output` evidence. Analyzer failures never block run finalization.
+- [x] Safe-active checks: bundled, repository-authored, non-destructive `nuclei` templates
+      (`atrei-exposed-env`, `atrei-exposed-git-config`, `atrei-directory-listing`) executed in the
+      hardened worker through the egress gateway (`-pt http -ni -duc -c 1 -retries 0`, no
+      fuzzing/headless/OAST); deterministic HTTP header/cookie analysis.
+- [x] Reports in Czech and English: immutable snapshots stored as self-contained printable HTML
+      (Jinja2 auto-escaping, inline CSS, no scripts/external assets) + `atrei.report.v1` JSON under
+      `<data_dir>/reports/<engagement_id>/` with SHA-256 of both; sandbox CSP + `nosniff` +
+      `Content-Disposition` on download (`inline`/`attachment`).
+- [x] API (`/evidence`, `/findings`, `/reports`), CLI (`findings list|show|status`,
+      `evidence list|show|verify`, `report generate|list|download`), console **Findings** page
+      (filters, detail, CWE/CVSS, verification reason, triage, evidence viewer + integrity check,
+      history, report generation/download); run detail shows evidence/new-finding counts and links
+      to findings.
+- [x] Tests: redaction + CVSS, evidence/findings services, analyzers, reports, API (CSRF/auth/
+      audit), CLI, Docker E2E nuclei → finding → evidence → report flow (6 E2E tests), Vitest for
+      the Findings page.
+
+**Deferred to M4:** safe read-only `sqlmap` detection modes, TLS certificate inspection, OAST.
+Reports are snapshots; automatic findings cover hardening/exposure indicators, not exploited
+vulnerabilities.
 
 ## M3 — Agent runtime
 

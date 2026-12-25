@@ -22,6 +22,7 @@ TOOLS = {
     "nmap": "/opt/atrei/nmap-proxied",
     "httpx": "/usr/local/bin/httpx",
     "katana": "/usr/local/bin/katana",
+    "nuclei": "/usr/local/bin/nuclei",
     "subfinder": "/usr/local/bin/subfinder",
 }
 MAX_INPUT = 1_000_000

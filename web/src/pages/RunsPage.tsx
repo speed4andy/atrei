@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Ban,
+  Bug,
   Play,
   Radar,
   RefreshCw,
@@ -82,7 +83,13 @@ function TaskOutputPanel({ output }: { output: TaskOutput }) {
   );
 }
 
-export function RunsPage({ initialEngagementId = null }: { initialEngagementId?: string | null }) {
+export function RunsPage({
+  initialEngagementId = null,
+  onOpenFindings,
+}: {
+  initialEngagementId?: string | null;
+  onOpenFindings?: (engagementId: string) => void;
+}) {
   const { t } = useTranslation();
   const { language } = useLanguage();
   const { notify } = useToast();
@@ -532,6 +539,19 @@ export function RunsPage({ initialEngagementId = null }: { initialEngagementId?:
                   {formatDateTime(run.created_at, language)}
                 </span>
               </div>
+              {onOpenFindings &&
+                ((run.summary.evidence_count ?? 0) > 0 || (run.summary.findings_new ?? 0) > 0) && (
+                  <div className="run-links">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      onClick={() => onOpenFindings(run.engagement_id)}
+                    >
+                      <Bug size={14} aria-hidden="true" />
+                      {t("runsPage.detail.openFindings")}
+                    </button>
+                  </div>
+                )}
 
               {run.error && (
                 <div className="note note-error" role="alert">
@@ -562,6 +582,14 @@ export function RunsPage({ initialEngagementId = null }: { initialEngagementId?:
                 <div>
                   <dt>{t("runsPage.detail.egressDenied")}</dt>
                   <dd>{summary.egress_denied}</dd>
+                </div>
+                <div>
+                  <dt>{t("runsPage.detail.evidenceCount")}</dt>
+                  <dd>{run.summary.evidence_count ?? 0}</dd>
+                </div>
+                <div>
+                  <dt>{t("runsPage.detail.findingsNew")}</dt>
+                  <dd>{run.summary.findings_new ?? 0}</dd>
                 </div>
                 <div>
                   <dt>{t("runsPage.detail.duration")}</dt>

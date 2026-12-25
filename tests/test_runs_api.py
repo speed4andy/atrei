@@ -15,7 +15,7 @@ from atrei.db.models import AuditLog, EgressDecision, Run, RunTask
 from atrei.runtime import DockerError
 from atrei.services.runs import RunNotFound, import_egress_log
 
-ALL_TOOLS = ["curl", "dig", "nmap", "httpx", "katana", "subfinder"]
+ALL_TOOLS = ["curl", "dig", "nmap", "httpx", "katana", "nuclei", "subfinder"]
 
 
 class FakeRunManager:
@@ -86,16 +86,18 @@ def test_tool_catalog_requires_auth_and_lists_runtime_tools(client: TestClient) 
     assert client.get("/api/v1/tools").status_code == 401
 
 
-def test_tool_catalog_lists_six_tools(authed_client: TestClient) -> None:
+def test_tool_catalog_lists_runtime_tools(authed_client: TestClient) -> None:
     response = authed_client.get("/api/v1/tools")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["total"] == 6
+    assert payload["total"] == 7
     by_name = {item["name"]: item for item in payload["items"]}
     assert set(by_name) == set(ALL_TOOLS)
     assert by_name["curl"]["requires_url"] is True
     assert by_name["nmap"]["requires_url"] is False
     assert by_name["nmap"]["action_class"] == "active_check"
+    assert by_name["nuclei"]["requires_url"] is True
+    assert by_name["nuclei"]["action_class"] == "active_check"
     assert by_name["subfinder"]["passive_sources"] is True
     assert by_name["curl"]["passive_sources"] is False
     for item in payload["items"]:
@@ -265,7 +267,7 @@ def test_create_run_supports_all_tool_kinds(
     host_run = _create(
         authed_client,
         recon_engagement["id"],
-        ["curl", "dig", "httpx", "katana", "subfinder"],
+        ["curl", "dig", "httpx", "katana", "nuclei", "subfinder"],
         ["example.com"],
     )
     assert host_run.status_code == 201, host_run.text
@@ -275,6 +277,7 @@ def test_create_run_supports_all_tool_kinds(
         ("dig", "example.com"),
         ("httpx", "http://example.com/"),
         ("katana", "http://example.com/"),
+        ("nuclei", "http://example.com/"),
         ("subfinder", "example.com"),
     ]
     assert fake_manager.submitted == [ip_run.json()["id"], host_run.json()["id"]]

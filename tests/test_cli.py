@@ -506,3 +506,182 @@ def test_runs_cli_start_list_show_cancel(cli_env: Path, monkeypatch: pytest.Monk
     failed_run = invoke("runs", "start", engagement_id, "--tool", "curl", "--target", "example.com")
     assert failed_run.exit_code == 1
     assert "finished with status: failed" in failed_run.output
+
+
+def test_findings_evidence_and_report_cli(cli_env: Path) -> None:
+    from sqlalchemy import select
+
+    from atrei.config import get_settings
+    from atrei.db.models import AuditLog
+    from atrei.db.session import create_db_engine, make_session_factory
+    from atrei.services.evidence import blob_path, store_evidence
+    from atrei.services.findings import create_or_update_finding
+
+    engagement_id = _seed_engagement(cli_env)
+    get_settings.cache_clear()
+    settings = get_settings()
+    url = f"sqlite:///{cli_env / 'atrei.db'}"
+    engine = create_db_engine(url)
+    factory = make_session_factory(engine)
+    with factory() as session:
+        exchange = store_evidence(
+            session,
+            evidence_dir=settings.evidence_dir,
+            engagement_id=engagement_id,
+            kind="http_exchange",
+            title="curl response — http://example.com/",
+            content="HTTP/1.1 200 OK\r\nAuthorization: Bearer secret-token\r\n\r\nhello",
+            source="run:curl",
+            created_by="tester",
+        )
+        verified, _ = create_or_update_finding(
+            session,
+            engagement_id=engagement_id,
+            title="Missing Content-Security-Policy header",
+            severity="low",
+            category="headers",
+            asset="http://example.com",
+            parameter="content-security-policy",
+            cwe_id=693,
+            cvss_vector="CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
+            evidence=[(exchange, "proof")],
+        )
+        open_finding, _ = create_or_update_finding(
+            session,
+            engagement_id=engagement_id,
+            title="Manual open finding",
+            severity="high",
+            category="manual",
+            asset="http://example.com",
+            parameter="manual",
+            proof_requirement="http_exchange",
+        )
+        exchange_id, verified_id, open_id = exchange.id, verified.id, open_finding.id
+    engine.dispose()
+
+    listed = invoke("findings", "list", "--engagement", engagement_id, "--json")
+    assert listed.exit_code == 0, listed.output
+    items = json.loads(listed.output)
+    assert {item["id"] for item in items} == {verified_id, open_id}
+    by_id = {item["id"]: item for item in items}
+    assert by_id[verified_id]["status"] == "verified" and by_id[verified_id]["cwe"] == "CWE-693"
+    assert by_id[verified_id]["cvss_score"] == 3.1
+    human = invoke("findings", "list", "--engagement", engagement_id)
+    assert human.exit_code == 0 and "Missing Content-Security-Policy header" in human.output
+    assert invoke("findings", "list", "--status", "bogus").exit_code == 2
+    assert invoke("findings", "list", "--severity", "bogus").exit_code == 2
+    filtered = invoke(
+        "findings", "list", "--engagement", engagement_id, "--status", "verified", "--json"
+    )
+    assert [item["id"] for item in json.loads(filtered.output)] == [verified_id]
+
+    detail = invoke("findings", "show", verified_id, "--json")
+    assert detail.exit_code == 0, detail.output
+    payload = json.loads(detail.output)
+    assert payload["evidence"][0]["evidence_id"] == exchange_id
+    assert payload["evidence"][0]["relation"] == "proof"
+    assert [event["event"] for event in payload["events"]][-1] == "verified"
+    human_show = invoke("findings", "show", verified_id)
+    assert human_show.exit_code == 0
+    assert "Missing Content-Security-Policy header" in human_show.output
+    assert "CWE-693" in human_show.output and "evidence:" in human_show.output
+    assert invoke("findings", "show", "missing").exit_code == 1
+
+    # Triage: cannot verify the open finding without proof evidence.
+    refused = invoke("findings", "status", open_id, "--status", "verified")
+    assert refused.exit_code == 2
+    assert "proof evidence" in refused.output
+    assert invoke("findings", "status", open_id, "--status", "exploded").exit_code == 2
+    assert invoke("findings", "status", "missing", "--status", "fixed").exit_code == 1
+
+    triaged = invoke(
+        "findings",
+        "status",
+        verified_id,
+        "--status",
+        "accepted_risk",
+        "--note",
+        "known risk",
+        "--json",
+    )
+    assert triaged.exit_code == 0, triaged.output
+    assert json.loads(triaged.output)["status"] == "accepted_risk"
+    reopened = invoke("findings", "status", verified_id, "--status", "open")
+    assert reopened.exit_code == 0, reopened.output
+    assert "verified" in reopened.output
+    assert invoke("findings", "status", open_id, "--status", "fixed").exit_code == 0
+
+    engine = create_db_engine(url)
+    factory = make_session_factory(engine)
+    with factory() as session:
+        events = [event.event for event in session.scalars(select(AuditLog)).all()]
+    engine.dispose()
+    assert "finding.status_changed" in events
+
+    # Evidence commands.
+    evidence_list = invoke("evidence", "list", "--engagement", engagement_id, "--json")
+    assert evidence_list.exit_code == 0, evidence_list.output
+    evidence_payload = json.loads(evidence_list.output)
+    assert evidence_payload["total"] == 1
+    assert evidence_payload["items"][0]["id"] == exchange_id
+    assert evidence_payload["items"][0]["redacted"] is True
+    human_evidence = invoke("evidence", "list", "--finding", verified_id)
+    assert human_evidence.exit_code == 0 and "http_exchange" in human_evidence.output
+    assert invoke("evidence", "list", "--kind", "bogus").output is not None
+    shown = invoke("evidence", "show", exchange_id)
+    assert shown.exit_code == 0, shown.output
+    assert "secret-token" not in shown.output and "Authorization: [REDACTED]" in shown.output
+    assert invoke("evidence", "show", "missing").exit_code == 1
+    verified_blob = invoke("evidence", "verify", exchange_id)
+    assert verified_blob.exit_code == 0
+    assert "[OK" in verified_blob.output
+    blob_path(settings.evidence_dir, evidence_payload["items"][0]["sha256"]).write_text(
+        "tampered", encoding="utf-8"
+    )
+    tampered = invoke("evidence", "verify", exchange_id)
+    assert tampered.exit_code == 1
+    assert "[FAIL" in tampered.output
+    assert invoke("evidence", "verify", "missing").exit_code == 1
+
+    # Report commands.
+    assert invoke("report", "generate", engagement_id, "--language", "de").exit_code == 2
+    assert invoke("report", "generate", "missing", "--language", "cs").exit_code == 1
+    generated = invoke("report", "generate", engagement_id, "--language", "cs", "--json")
+    assert generated.exit_code == 0, generated.output
+    report = json.loads(generated.output)
+    report_id = report["id"]
+    assert report["finding_count"] == 2 and report["verified_count"] == 1
+    assert len(report["html_sha256"]) == 64
+
+    english = invoke("report", "generate", engagement_id, "--language", "en")
+    assert english.exit_code == 0 and "Report " in english.output
+
+    reports_listed = invoke("report", "list", "--engagement", engagement_id, "--json")
+    assert reports_listed.exit_code == 0
+    reports_payload = json.loads(reports_listed.output)
+    assert reports_payload["total"] == 2
+    assert {item["id"] for item in reports_payload["items"]} >= {report_id}
+    human_reports = invoke("report", "list")
+    assert human_reports.exit_code == 0 and "findings=2" in human_reports.output
+
+    target = cli_env / "report.html"
+    downloaded = invoke(
+        "report", "download", report_id, "--format", "html", "--output", str(target)
+    )
+    assert downloaded.exit_code == 0, downloaded.output
+    html = target.read_text(encoding="utf-8")
+    assert "Bezpečnostní report" in html and "Missing Content-Security-Policy header" in html
+    assert "secret-token" not in html
+
+    stdout_json = invoke("report", "download", report_id, "--format", "json")
+    assert stdout_json.exit_code == 0
+    assert json.loads(stdout_json.output)["report_id"] == report_id
+    assert invoke("report", "download", report_id, "--format", "pdf").exit_code == 2
+    assert invoke("report", "download", "missing", "--format", "html").exit_code == 1
+
+    engine = create_db_engine(url)
+    factory = make_session_factory(engine)
+    with factory() as session:
+        events = [event.event for event in session.scalars(select(AuditLog)).all()]
+    engine.dispose()
+    assert "report.generated" in events

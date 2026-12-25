@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="{{ language }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="atrei-report-id" content="{{ report_id }}">
+<title>{{ s.document_title }} — {{ engagement.name }}</title>
+<style>
+  :root { --ink:#10191c; --muted:#5a6b72; --line:#d7e0e3; --soft:#f2f6f7; --brand:#0f766e;
+          --critical:#b91c1c; --high:#c2410c; --medium:#a16207; --low:#1d4ed8; --info:#475569; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:#eef3f4; color:var(--ink);
+         font:14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; }
+  .report { max-width: 960px; margin: 0 auto; background:#fff; padding: 36px 44px 48px; }
+  h1 { font-size: 30px; margin: 6px 0 2px; letter-spacing: -0.01em; }
+  h2 { font-size: 20px; margin: 34px 0 10px; padding-bottom: 6px; border-bottom: 2px solid var(--brand); }
+  h3 { font-size: 16px; margin: 0; }
+  h4 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+       margin: 16px 0 4px; }
+  p { margin: 6px 0; }
+  .mono, pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .cover { border-bottom: 1px solid var(--line); padding-bottom: 22px; }
+  .brand { font-weight: 800; letter-spacing: .12em; color: var(--brand); font-size: 13px; }
+  .brand-mark { display:inline-block; width: 22px; height: 22px; line-height: 22px; text-align:center;
+                border-radius: 6px; background: var(--brand); color:#fff; margin-right: 6px; font-size: 13px; }
+  .eyebrow { text-transform: uppercase; letter-spacing: .1em; font-size: 12px; color: var(--muted); margin: 18px 0 0; }
+  .client { font-size: 16px; color: var(--muted); margin-top: 0; }
+  .meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 18px 0 0; }
+  .meta div { background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .meta dt { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .meta dd { margin: 2px 0 0; font-size: 13px; word-break: break-word; }
+  .cards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin: 14px 0; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; background: var(--soft); }
+  .card b { display: block; font-size: 20px; }
+  .card span { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .kv { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+  .kv th { width: 170px; text-align: left; vertical-align: top; padding: 5px 8px 5px 0; color: var(--muted); font-weight: 600; }
+  .kv td { padding: 5px 0; word-break: break-word; }
+  .kv tr + tr th, .kv tr + tr td { border-top: 1px solid var(--line); }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 700;
+           text-transform: uppercase; letter-spacing: .04em; border: 1px solid var(--line); white-space: nowrap; }
+  .sev-critical { color: var(--critical); border-color: var(--critical); background: #fef2f2; }
+  .sev-high { color: var(--high); border-color: var(--high); background: #fff7ed; }
+  .sev-medium { color: var(--medium); border-color: var(--medium); background: #fefce8; }
+  .sev-low { color: var(--low); border-color: var(--low); background: #eff6ff; }
+  .sev-info { color: var(--info); border-color: var(--info); background: #f8fafc; }
+  .st-verified { color: #166534; border-color: #16a34a; background: #f0fdf4; }
+  .st-open, .st-needs_manual_verification { color: var(--medium); border-color: var(--medium); background: #fefce8; }
+  .st-false_positive, .st-accepted_risk, .st-fixed { color: var(--info); border-color: var(--info); background: #f8fafc; }
+  .finding { border: 1px solid var(--line); border-left-width: 5px; border-radius: 8px; padding: 16px 18px; margin: 16px 0; page-break-inside: avoid; }
+  .finding.sev-border-critical { border-left-color: var(--critical); }
+  .finding.sev-border-high { border-left-color: var(--high); }
+  .finding.sev-border-medium { border-left-color: var(--medium); }
+  .finding.sev-border-low { border-left-color: var(--low); }
+  .finding.sev-border-info { border-left-color: var(--info); }
+  .finding-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .finding-num { font-family: ui-monospace, monospace; color: var(--muted); font-size: 13px; }
+  .pre { white-space: pre-line; }
+  .small { font-size: 12px; color: var(--muted); }
+  .muted { color: var(--muted); }
+  .verification { background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-top: 12px; }
+  .evidence { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 8px 0; }
+  .evidence-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  pre { margin: 8px 0 0; padding: 10px; background: #0f171a; color: #e6f2ef; border-radius: 6px;
+        white-space: pre-wrap; word-break: break-word; font-size: 11.5px; line-height: 1.5; max-height: 360px; overflow: auto; }
+  .history { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+  .history th, .history td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .history th { color: var(--muted); font-weight: 600; }
+  .findings-summary { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+  .findings-summary th, .findings-summary td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  .findings-summary th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+  ul.scope { margin: 6px 0; padding-left: 20px; }
+  .limitations li { margin: 4px 0; }
+  footer { margin-top: 34px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--muted); }
+  @media print {
+    body { background: #fff; }
+    .report { max-width: none; padding: 0; }
+    .finding { page-break-inside: avoid; }
+    pre { max-height: none; }
+  }
+</style>
+</head>
+<body>
+<main class="report">
+
+<header class="cover">
+  <div class="brand"><span class="brand-mark">A</span>ATREI</div>
+  <p class="eyebrow">{{ s.title }}</p>
+  <h1>{{ engagement.name }}</h1>
+  <p class="client">{{ engagement.client or "—" }}</p>
+  <dl class="meta">
+    <div><dt>{{ s.reportId }}</dt><dd class="mono">{{ report_id }}</dd></div>
+    <div><dt>{{ s.generatedAt }}</dt><dd>{{ generated_at }}</dd></div>
+    <div><dt>{{ s.generatedBy }}</dt><dd>{{ generated_by }}</dd></div>
+  </dl>
+  {% if engagement.description %}<p class="pre muted">{{ engagement.description }}</p>{% endif %}
+</header>
+
+<h2>{{ s.summaryTitle }}</h2>
+<p>{{ s.summaryIntro }}</p>
+<div class="cards">
+  <div class="card"><b>{{ summary.total }}</b><span>{{ s.totalFindings }}</span></div>
+  {% for sev in severity_order %}
+  <div class="card"><b>{{ summary.by_severity[sev] }}</b><span>{{ s.severity_labels[sev] }}</span></div>
+  {% endfor %}
+</div>
+<table class="findings-summary">
+  <thead>
+    <tr><th>{{ s.statusColumn }}</th><th>{{ s.countColumn }}</th></tr>
+  </thead>
+  <tbody>
+    {% for st in status_order %}
+    <tr><td><span class="badge st-{{ st }}">{{ s.status_labels[st] }}</span></td><td>{{ summary.by_status[st] }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+<p class="small">{{ s.verificationNote }}</p>
+
+<h2>{{ s.scopeTitle }}</h2>
+<table class="kv">
+  <tr><th>{{ s.authorizationRef }}</th><td>{{ engagement.authorization_ref or "—" }}</td></tr>
+  <tr><th>{{ s.authorizedBy }}</th><td>{{ engagement.authorized_by or "—" }}</td></tr>
+  <tr><th>{{ s.validity }}</th><td>{{ engagement.valid_from }} – {{ engagement.valid_until }}</td></tr>
+  <tr><th>{{ s.engagementStatus }}</th><td>{{ s.engagement_status_labels[engagement.status] }}</td></tr>
+  <tr><th>{{ s.domains }}</th><td>{{ engagement.in_scope_domains|join(", ") or s.none }}</td></tr>
+  <tr><th>{{ s.ips }}</th><td>{{ engagement.in_scope_ips|join(", ") or s.none }}</td></tr>
+  <tr><th>{{ s.ports }}</th><td>{{ engagement.allowed_ports|join(", ") or s.none }}</td></tr>
+  <tr><th>{{ s.excludedDomains }}</th><td>{{ engagement.excluded_domains|join(", ") or s.none }}</td></tr>
+  <tr><th>{{ s.excludedIps }}</th><td>{{ engagement.excluded_ips|join(", ") or s.none }}</td></tr>
+  <tr><th>{{ s.allowedTools }}</th><td>{{ engagement.allowed_tools|join(", ") or s.none }}</td></tr>
+  <tr><th>{{ s.rateLimit }}</th><td>{{ engagement.rate_limit_rps }} req/s</td></tr>
+</table>
+
+<h2>{{ s.findingsTitle }}</h2>
+{% if findings %}
+<table class="findings-summary">
+  <thead>
+    <tr><th>#</th><th>{{ s.findingColumn }}</th><th>{{ s.severityColumn }}</th><th>{{ s.statusColumn }}</th><th>{{ s.assetColumn }}</th><th>CWE</th><th>CVSS</th></tr>
+  </thead>
+  <tbody>
+    {% for f in findings %}
+    <tr>
+      <td>{{ loop.index }}</td>
+      <td>{{ f.title }}</td>
+      <td><span class="badge sev-{{ f.severity }}">{{ s.severity_labels[f.severity] }}</span></td>
+      <td><span class="badge st-{{ f.status }}">{{ s.status_labels[f.status] }}</span></td>
+      <td>{{ f.asset or "—" }}</td>
+      <td>{{ f.cwe or "—" }}</td>
+      <td>{{ f.cvss_score if f.cvss_score is not none else "—" }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+{% for f in findings %}
+<section class="finding sev-border-{{ f.severity }}" id="finding-{{ loop.index }}">
+  <div class="finding-head">
+    <span class="finding-num">#{{ loop.index }}</span>
+    <h3>{{ f.title }}</h3>
+    <span class="badge sev-{{ f.severity }}">{{ s.severity_labels[f.severity] }}</span>
+    <span class="badge st-{{ f.status }}">{{ s.status_labels[f.status] }}</span>
+  </div>
+  <table class="kv">
+    <tr><th>{{ s.asset }}</th><td>{{ f.asset or "—" }}</td></tr>
+    {% if f.parameter %}<tr><th>{{ s.parameter }}</th><td>{{ f.parameter }}</td></tr>{% endif %}
+    <tr><th>{{ s.cwe }}</th><td>{{ f.cwe or "—" }}</td></tr>
+    <tr><th>CVSS v3.1</th><td>{{ f.cvss_score if f.cvss_score is not none else "—" }}{% if f.cvss_vector %} · <span class="mono">{{ f.cvss_vector }}</span>{% endif %}</td></tr>
+    {% if f.cvss_v4_vector %}<tr><th>CVSS v4.0</th><td class="mono">{{ f.cvss_v4_vector }}</td></tr>{% endif %}
+    <tr><th>{{ s.confidence }}</th><td>{{ s.confidence_labels[f.confidence] }}</td></tr>
+    <tr><th>{{ s.category }}</th><td>{{ f.category }}</td></tr>
+    {% if f.source_tool %}<tr><th>{{ s.sourceTool }}</th><td>{{ f.source_tool }}</td></tr>{% endif %}
+    <tr><th>{{ s.firstSeen }}</th><td>{{ f.first_seen_at }}</td></tr>
+    <tr><th>{{ s.lastSeen }}</th><td>{{ f.last_seen_at }}</td></tr>
+  </table>
+  <h4>{{ s.descriptionLabel }}</h4>
+  <p class="pre">{{ f.description or "—" }}</p>
+  {% if f.remediation %}
+  <h4>{{ s.remediation }}</h4>
+  <p class="pre">{{ f.remediation }}</p>
+  {% endif %}
+  <div class="verification">
+    <h4>{{ s.verification }}</h4>
+    <p>{{ f.verification_reason or s.notVerified }}</p>
+    {% if f.verified_at %}<p class="small">{{ s.verifiedAt }}: {{ f.verified_at }}{% if f.verified_by %} · {{ s.verifiedBy }}: {{ f.verified_by }}{% endif %}</p>{% endif %}
+  </div>
+  <h4>{{ s.evidence }}</h4>
+  {% if f.evidence %}
+    {% for ev in f.evidence %}
+    <article class="evidence">
+      <div class="evidence-head">
+        <strong>{{ ev.title }}</strong>
+        <span class="badge kind">{{ ev.kind_label }}</span>
+        <span class="badge rel">{{ ev.relation_label }}</span>
+      </div>
+      <p class="small mono">{{ s.evidenceSha }}: {{ ev.sha256 }} · {{ s.evidenceSize }}: {{ ev.size_bytes }} B{% if ev.redactions %} · {{ s.redactions }}: {{ ev.redactions|join(", ") }}{% endif %}</p>
+      <pre>{{ ev.excerpt }}</pre>
+    </article>
+    {% endfor %}
+  {% else %}
+    <p class="muted">{{ s.noEvidence }}</p>
+  {% endif %}
+  <h4>{{ s.history }}</h4>
+  <table class="history">
+    <thead><tr><th>{{ s.historyTime }}</th><th>{{ s.historyEvent }}</th><th>{{ s.historyActor }}</th><th>{{ s.historyChange }}</th><th>{{ s.historyNote }}</th></tr></thead>
+    <tbody>
+      {% for e in f.events %}
+      <tr>
+        <td class="mono">{{ e.ts }}</td>
+        <td>{{ e.event_label }}</td>
+        <td>{{ e.actor }}</td>
+        <td>{{ e.from_status_label or "—" }} → {{ e.to_status_label or "—" }}</td>
+        <td>{{ e.note }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endfor %}
+{% else %}
+<p>{{ s.noFindings }}</p>
+<p class="muted">{{ s.noFindingsText }}</p>
+{% endif %}
+
+<h2>{{ s.limitationsTitle }}</h2>
+<ul class="limitations">
+  {% for item in s.limitations %}<li>{{ item }}</li>{% endfor %}
+</ul>
+
+<footer>
+  <p>ATREI {{ version }} · {{ s.footer }} · {{ s.reportId }}: <span class="mono">{{ report_id }}</span></p>
+  <p>{{ s.disclaimer }}</p>
+</footer>
+</main>
+</body>
+</html>

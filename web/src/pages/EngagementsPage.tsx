@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Archive,
+  Bug,
   CalendarClock,
   CheckCheck,
   KeyRound,
@@ -151,8 +152,10 @@ function ScopeChips({ engagement }: { engagement: Engagement }) {
 
 export function EngagementsPage({
   onStartRecon,
+  onOpenFindings,
 }: {
   onStartRecon?: (engagementId: string) => void;
+  onOpenFindings?: (engagementId: string) => void;
 }) {
   const { t } = useTranslation();
   const { language } = useLanguage();
@@ -356,6 +359,17 @@ export function EngagementsPage({
                       >
                         <Radar size={14} aria-hidden="true" />
                         {t("engagements.actions.recon")}
+                      </button>
+                    )}
+                    {onOpenFindings && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        disabled={busy}
+                        onClick={() => onOpenFindings(engagement.id)}
+                      >
+                        <Bug size={14} aria-hidden="true" />
+                        {t("engagements.actions.findings")}
                       </button>
                     )}
                     {actionsFor(engagement.status).map((action) => {

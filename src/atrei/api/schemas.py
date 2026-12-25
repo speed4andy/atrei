@@ -395,3 +395,197 @@ def default_rules_payload() -> list[PolicyRuleOut]:
         )
         for rule in DEFAULT_RULES
     ]
+
+
+# --------------------------------------------------------------------------- evidence / findings
+
+
+class EvidenceOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    engagement_id: str
+    run_id: str | None = None
+    run_task_id: str | None = None
+    kind: str
+    title: str
+    summary: str = ""
+    sha256: str
+    size_bytes: int
+    content_type: str
+    redacted: bool = True
+    redactions: list[str] = Field(default_factory=list)
+    source: str = ""
+    created_by: str = ""
+    details: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+    @field_serializer("created_at")
+    def _serialize_created(self, value: datetime) -> str:
+        return _iso_utc(value) or ""
+
+
+class EvidenceContentOut(EvidenceOut):
+    content: str = ""
+
+
+class EvidenceList(BaseModel):
+    items: list[EvidenceOut]
+    total: int
+
+
+class EvidenceCreate(BaseModel):
+    engagement_id: str = Field(min_length=1, max_length=64)
+    kind: str = Field(min_length=1, max_length=32)
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=1_000_000)
+    summary: str = Field(default="", max_length=2000)
+    run_id: str | None = Field(default=None, max_length=64)
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class EvidenceVerificationOut(BaseModel):
+    evidence_id: str
+    valid: bool
+    exists: bool
+    expected_sha256: str
+    actual_sha256: str | None = None
+    expected_size: int
+    actual_size: int | None = None
+
+
+class FindingEvidenceLinkOut(BaseModel):
+    evidence_id: str
+    title: str
+    kind: str
+    relation: str
+    sha256: str
+    size_bytes: int
+    redacted: bool = True
+    redactions: list[str] = Field(default_factory=list)
+    summary: str = ""
+    created_at: str | None = None
+
+
+class FindingEventOut(BaseModel):
+    id: int
+    ts: str
+    event: str
+    actor: str
+    from_status: str | None = None
+    to_status: str | None = None
+    note: str = ""
+
+
+class FindingOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    engagement_id: str
+    title: str
+    description: str = ""
+    remediation: str = ""
+    severity: str
+    status: str
+    category: str = "general"
+    asset: str = ""
+    parameter: str | None = None
+    cwe_id: int | None = None
+    cwe: str | None = None
+    cvss_vector: str | None = None
+    cvss_score: float | None = None
+    cvss_v4_vector: str | None = None
+    confidence: str = "medium"
+    proof_requirement: str = "http_exchange"
+    source_tool: str | None = None
+    verification_reason: str | None = None
+    verified_at: datetime | None = None
+    verified_by: str | None = None
+    first_seen_at: datetime
+    last_seen_at: datetime
+    created_at: datetime
+    updated_at: datetime
+
+    @field_serializer("verified_at")
+    def _serialize_verified(self, value: datetime | None) -> str | None:
+        return _iso_utc(value)
+
+    @field_serializer("first_seen_at", "last_seen_at", "created_at", "updated_at")
+    def _serialize_stamps(self, value: datetime) -> str:
+        return _iso_utc(value) or ""
+
+
+class FindingDetailOut(FindingOut):
+    details: dict[str, Any] = Field(default_factory=dict)
+    evidence: list[FindingEvidenceLinkOut] = Field(default_factory=list)
+    events: list[FindingEventOut] = Field(default_factory=list)
+
+
+class FindingList(BaseModel):
+    items: list[FindingOut]
+    total: int
+    by_severity: dict[str, int] = Field(default_factory=dict)
+    by_status: dict[str, int] = Field(default_factory=dict)
+
+
+class FindingCreate(BaseModel):
+    engagement_id: str = Field(min_length=1, max_length=64)
+    title: str = Field(min_length=1, max_length=300)
+    severity: str = Field(min_length=1, max_length=16)
+    description: str = Field(default="", max_length=20_000)
+    remediation: str = Field(default="", max_length=20_000)
+    category: str = Field(default="general", max_length=64)
+    asset: str = Field(default="", max_length=512)
+    parameter: str | None = Field(default=None, max_length=256)
+    cwe_id: int | None = Field(default=None, ge=1, le=1999)
+    cvss_vector: str | None = Field(default=None, max_length=128)
+    cvss_score: float | None = Field(default=None, ge=0.0, le=10.0)
+    cvss_v4_vector: str | None = Field(default=None, max_length=256)
+    confidence: str = Field(default="medium", max_length=16)
+    proof_requirement: str = Field(default="http_exchange", max_length=32)
+    evidence_ids: list[str] = Field(default_factory=list, max_length=20)
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class FindingEvidenceAttach(BaseModel):
+    evidence_id: str = Field(min_length=1, max_length=64)
+    relation: str = Field(default="supporting", pattern="^(proof|supporting)$")
+
+
+class FindingStatusUpdate(BaseModel):
+    status: str = Field(min_length=1, max_length=32)
+    note: str = Field(default="", max_length=4000)
+
+
+# --------------------------------------------------------------------------- reports
+
+
+class ReportCreate(BaseModel):
+    engagement_id: str = Field(min_length=1, max_length=64)
+    language: str = Field(default="cs", pattern="^(cs|en)$")
+
+
+class ReportOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    engagement_id: str
+    language: str
+    title: str
+    finding_count: int
+    verified_count: int
+    severity_counts: dict[str, int] = Field(default_factory=dict)
+    status_counts: dict[str, int] = Field(default_factory=dict)
+    html_sha256: str
+    json_sha256: str
+    generated_by: str = ""
+    created_at: datetime
+
+    @field_serializer("created_at")
+    def _serialize_created(self, value: datetime) -> str:
+        return _iso_utc(value) or ""
+
+
+class ReportList(BaseModel):
+    items: list[ReportOut]
+    total: int

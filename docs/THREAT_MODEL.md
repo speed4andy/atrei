@@ -108,12 +108,36 @@ and M6 adds signed release artifacts). Tenant isolation does not exist: ATREI is
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
 - Audit log hash-chained; verification endpoint reports the first tampered entry.
 
-### Evidence and findings (M2+)
+### Evidence, findings and reports (M2, implemented)
 
-- Findings are `verified` only if evidence is stored and linked; otherwise they stay
-  unverified or need manual verification.
-- Evidence is minimal and redacted (cookies, authorization headers, tokens).
-- Reports render through auto-escaping templates; raw HTTP bodies are not injected unescaped.
+- Auto-created findings are linked to stored evidence; a finding becomes `verified` only when a
+  linked `proof` evidence has the kind its `proof_requirement` demands (`http_exchange`,
+  `nuclei_match`, `port_scan`). Supporting-only evidence leaves the finding
+  `needs_manual_verification`; the API rejects manual `verified` without proof evidence (`409`).
+- Evidence is redacted before hashing and storage (authorization/cookie/API-key headers, bearer
+  and basic tokens, JWTs, PEM private keys, URL userinfo, secret-named parameters/JSON fields and
+  `.env`-style assignments). The stored blob is content-addressed; SHA-256 and size are recorded
+  and can be re-verified (`/evidence/{id}/verify`), exposing tampering or missing blobs. The
+  internal storage path is never returned by the API. Redaction is best effort and the evidence
+  directory is sensitive data.
+- Target and finding content is untrusted. Reports render through Jinja2 with auto-escaping;
+  HTML report responses are served with a sandbox CSP (`default-src 'none'`), `nosniff` and
+  `Content-Disposition`; the report template contains no scripts, no external resources and no
+  inline event handlers. JSON reports contain evidence metadata and history, not full excerpts.
+- `curl` header/cookie analysis ignores responses blocked by the gateway (a redirect hop blocked
+  with `blocked_by_atrei_gateway` is never treated as a target response).
+- `katana` exposure findings (e.g. a URL ending in `/.env`) require an `http_exchange` proof and
+  stay `needs_manual_verification` unless a `curl` response for the same URL was captured in the
+  same run; a crawl URL alone never verifies a finding.
+- The nuclei adapter runs only the three bundled read-only GET templates from a read-only
+  directory (`/opt/atrei/nuclei-templates`) with `-pt http -ni -duc -c 1 -retries 0` through the
+  gateway proxy; arbitrary community templates, fuzzing, interactsh/OAST and headless mode are
+  not available. Extracted results stored in finding details are redacted.
+- Dedupe and triage: re-observing a finding merges evidence but never overrides an operator's
+  `false_positive`, `accepted_risk` or `fixed` decision; every change is recorded in per-finding
+  history and API writes in the audit log.
+- Analyzer failures never block run finalization; the error is recorded in the run summary
+  (`analysis_error`) and `run.finished` still fires.
 
 ## Prompt injection and “agent goes rogue” scenarios
 
@@ -135,6 +159,12 @@ and M6 adds signed release artifacts). Tenant isolation does not exist: ATREI is
   daemon are missing (`503` with an actionable message) and never pulls images automatically.
 - `subfinder` is passive but still network-based; without `ATREI_PASSIVE_SOURCE_HOSTS` it has no
   permitted egress and returns no results.
+- Evidence redaction is best effort; a novel secret format not covered by the patterns could
+  survive into an evidence blob. The evidence directory and generated reports stay sensitive.
+- Reports are immutable snapshots of the finding state at generation time; regenerating after
+  triage or new runs creates a new report record.
+- `sqlmap` safe modes and TLS certificate inspection are not part of M2; automatic checks are
+  limited to offline analysis, bundled nuclei templates and safe HTTP probes.
 - `nmap` executes through `proxychains-ng` so its `connect()` calls go through the gateway's
   `CONNECT` proxy; only TCP connect scanning of the engagement's allowed ports is exposed (no
   SYN/UDP scans, scripts, OS detection or version probes).

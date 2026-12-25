@@ -13,12 +13,13 @@ import type { AuthResponse, AuthStatus } from "./lib/types";
 import { AuditPage } from "./pages/AuditPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { EngagementsPage } from "./pages/EngagementsPage";
+import { FindingsPage } from "./pages/FindingsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PolicyPage } from "./pages/PolicyPage";
 import { RunsPage } from "./pages/RunsPage";
 import { SetupPage } from "./pages/SetupPage";
 
-const ROUTES: RouteName[] = ["dashboard", "engagements", "runs", "policy", "audit"];
+const ROUTES: RouteName[] = ["dashboard", "engagements", "runs", "findings", "policy", "audit"];
 
 function parseRoute(hash: string): RouteName {
   const cleaned = hash.replace(/^#\/?/, "").split(/[?/]/)[0] ?? "";
@@ -41,6 +42,7 @@ export function App() {
   const { notify } = useToast();
   const [route, setRoute] = useState<RouteName>(() => parseRoute(window.location.hash));
   const [runsEngagementId, setRunsEngagementId] = useState<string | null>(null);
+  const [findingsEngagementId, setFindingsEngagementId] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
 
   const auth = useQuery({
@@ -73,6 +75,9 @@ export function App() {
   const go = useCallback((next: RouteName, engagementId?: string) => {
     if (next === "runs") {
       setRunsEngagementId(engagementId ?? null);
+    }
+    if (next === "findings") {
+      setFindingsEngagementId(engagementId ?? null);
     }
     setRoute(next);
     navigate(next);
@@ -164,9 +169,18 @@ export function App() {
     >
       {route === "dashboard" && <DashboardPage onNavigate={go} />}
       {route === "engagements" && (
-        <EngagementsPage onStartRecon={(engagementId) => go("runs", engagementId)} />
+        <EngagementsPage
+          onStartRecon={(engagementId) => go("runs", engagementId)}
+          onOpenFindings={(engagementId) => go("findings", engagementId)}
+        />
       )}
-      {route === "runs" && <RunsPage initialEngagementId={runsEngagementId} />}
+      {route === "runs" && (
+        <RunsPage
+          initialEngagementId={runsEngagementId}
+          onOpenFindings={(engagementId) => go("findings", engagementId)}
+        />
+      )}
+      {route === "findings" && <FindingsPage initialEngagementId={findingsEngagementId} />}
       {route === "policy" && <PolicyPage />}
       {route === "audit" && <AuditPage />}
       {auth.isFetching && !auth.isStale && (

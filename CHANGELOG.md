@@ -3,6 +3,46 @@
 All notable changes to ATREI are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses semantic versioning.
 
+## [Unreleased] — M2
+
+### Added
+
+- Content-addressed evidence store (`<data_dir>/evidence/sha256/...`) with deterministic redaction
+  before hashing (auth/cookie/API-key headers, bearer/basic tokens, JWTs, private keys, URL
+  userinfo, secret query/JSON/`.env` assignments), recorded redaction labels, SHA-256 + size
+  integrity verification, and evidence kinds `http_exchange`, `nuclei_match`, `port_scan`,
+  `crawl_result`, `tool_output`, `manual_note`.
+- Findings model with CWE, CVSS v3.1 vector + computed base score (pure-Python calculator) or
+  explicit score, CVSS v4.0 vector validation, confidence, proof requirement, dedupe key unique
+  per engagement, evidence links and append-only per-finding history (`findings`,
+  `finding_evidence`, `finding_events`, `reports`; migration `0003_m2_evidence_findings`).
+- Proof-gated verification: `verified` only with linked `proof` evidence of the required kind;
+  supporting-only evidence → `needs_manual_verification`; API `409` when verifying without proof;
+  triage statuses (`false_positive`, `accepted_risk`, `fixed`) protected from automated overwrite;
+  reopen re-derives status from evidence.
+- Offline run analyzers: `curl` HTTP header/cookie findings, `nuclei` matches, `nmap` open-port
+  findings, `katana` sensitive-path exposure findings, archived `httpx`/`dig`/`subfinder` output;
+  wired into run finalization and stale-run recovery without blocking them.
+- `nuclei` tool adapter with bundled non-destructive read-only templates (`atrei-exposed-env`,
+  `atrei-exposed-git-config`, `atrei-directory-listing`) in the worker image, run through the
+  egress gateway with `-pt http -ni -duc -c 1 -retries 0`.
+- Czech/English report snapshots: self-contained printable HTML (Jinja2 auto-escaping, no scripts
+  or external resources) + `atrei.report.v1` JSON under `<data_dir>/reports/` with SHA-256 of both,
+  served with sandbox CSP, `nosniff` and inline/attachment disposition.
+- API: `/api/v1/evidence` (create/list/metadata/content/verify), `/api/v1/findings`
+  (list with counts and filters, create/merge, detail, attach evidence, triage status),
+  `/api/v1/reports` (generate/list/metadata/download html|json); audit events
+  `evidence.created`, `finding.created`, `finding.reobserved`, `finding.evidence_linked`,
+  `finding.status_changed`, `finding.verified`, `report.generated`.
+- CLI: `atrei findings list|show|status`, `atrei evidence list|show|verify`,
+  `atrei report generate|list|download`.
+- Console: **Findings** page (filters, detail with CWE/CVSS, verification reason, triage note and
+  actions, evidence redacted-content viewer + integrity verification, history, report generation
+  and download links), "Findings" shortcuts on engagements, evidence/new-finding counts and link
+  on run detail; Czech + English strings.
+- Docker E2E coverage for nuclei → verified finding → evidence integrity → triage → reports;
+  docs updated (architecture, security, threat model, roadmap, ADR 0005).
+
 ## [Unreleased] — M1
 
 ### Added

@@ -10,9 +10,18 @@ import type {
   EngagementCreate,
   EngagementList,
   EngagementUpdate,
+  EvidenceContent,
+  EvidenceList,
+  EvidenceVerification,
+  FindingDetail,
+  FindingList,
+  FindingSeverity,
+  FindingStatus,
   PolicyCheckRequest,
   PolicyDecision,
   PolicyRulesResponse,
+  ReportList,
+  ReportOut,
   RunDetail,
   RunList,
   RunStatus,
@@ -88,6 +97,69 @@ export const runsApi = {
     query.set("limit", String(limit));
     return api.get<EgressList>(`/runs/${encodeURIComponent(runId)}/egress?${query.toString()}`);
   },
+};
+
+export interface FindingListParams {
+  engagement_id?: string;
+  status?: FindingStatus;
+  severity?: FindingSeverity;
+  limit?: number;
+  offset?: number;
+}
+
+export const findingsApi = {
+  list: (params: FindingListParams = {}) => {
+    const query = new URLSearchParams();
+    if (params.engagement_id) {
+      query.set("engagement_id", params.engagement_id);
+    }
+    if (params.status) {
+      query.set("status", params.status);
+    }
+    if (params.severity) {
+      query.set("severity", params.severity);
+    }
+    query.set("limit", String(params.limit ?? 200));
+    if (params.offset) {
+      query.set("offset", String(params.offset));
+    }
+    return api.get<FindingList>(`/findings?${query.toString()}`);
+  },
+  get: (id: string) => api.get<FindingDetail>(`/findings/${encodeURIComponent(id)}`),
+  setStatus: (id: string, payload: { status: FindingStatus; note?: string }) =>
+    api.post<FindingDetail>(`/findings/${encodeURIComponent(id)}/status`, payload),
+  attachEvidence: (id: string, payload: { evidence_id: string; relation: "proof" | "supporting" }) =>
+    api.post<FindingDetail>(`/findings/${encodeURIComponent(id)}/evidence`, payload),
+};
+
+export const evidenceApi = {
+  list: (params: { engagement_id?: string; finding_id?: string; kind?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (params.engagement_id) {
+      query.set("engagement_id", params.engagement_id);
+    }
+    if (params.finding_id) {
+      query.set("finding_id", params.finding_id);
+    }
+    if (params.kind) {
+      query.set("kind", params.kind);
+    }
+    query.set("limit", "200");
+    return api.get<EvidenceList>(`/evidence?${query.toString()}`);
+  },
+  content: (id: string) => api.get<EvidenceContent>(`/evidence/${encodeURIComponent(id)}/content`),
+  verify: (id: string) => api.get<EvidenceVerification>(`/evidence/${encodeURIComponent(id)}/verify`),
+};
+
+export const reportsApi = {
+  list: (engagementId?: string) =>
+    api.get<ReportList>(
+      `/reports?limit=50${engagementId ? `&engagement_id=${encodeURIComponent(engagementId)}` : ""}`,
+    ),
+  create: (payload: { engagement_id: string; language: "cs" | "en" }) =>
+    api.post<ReportOut>("/reports", payload),
+  downloadUrl: (id: string, format: "html" | "json", download = false) =>
+    `/api/v1/reports/${encodeURIComponent(id)}/download?format=${format}${download ? "&download=true" : ""}`,
 };
 
 export const systemApi = {

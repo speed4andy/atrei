@@ -84,10 +84,83 @@
 - `dnsx`, `nuclei`, safe `sqlmap` modes, evidence store, findings and reports are M2 work.
 - `gh` CLI still not installed; needed for M7 publication under `speed4andy`.
 
-## Next: M2
+## 2026-12-25 — M2 complete
 
-- Content-addressed evidence store with redaction; findings model with CWE/CVSS, dedupe keys and
-  statuses (`open`, `verified`, `needs_manual_verification`, `false_positive`, `accepted_risk`,
-  `fixed`); verification rules requiring linked evidence; safe-active web checks (`nuclei`
-  non-destructive templates, header/TLS checks, safe read-only `sqlmap` detection); Czech/English
-  HTML + JSON reports.
+**Backend**
+
+- Evidence store (`services/evidence.py`, `redaction.py`): content-addressed blobs under
+  `<data_dir>/evidence/sha256/...` written atomically (`0600`), 11 deterministic redaction rules
+  applied before hashing (auth/cookie/API-key headers, bearer/basic tokens, JWT, PEM private keys,
+  URL userinfo, secret params/JSON fields/`.env` assignments), recorded redaction labels, SHA-256
+  and size integrity verification.
+- Findings (`findings/`, `services/findings.py`): CWE, CVSS v3.1 vector + computed base score
+  (pure-Python calculator) or explicit score, CVSS v4.0 structural validation, confidence, proof
+  requirement, dedupe key unique per engagement, evidence links, append-only history
+  (`finding_events`); proof-gated verification rule (`verified` only with linked proof of the
+  required kind; supporting-only → `needs_manual_verification`; no evidence → `open`), triage
+  statuses protected from automated overwrite, reopen re-derives status.
+- Analyzers (`services/analyzers.py`): offline analysis of completed tasks at run finalization and
+  stale-run recovery — `curl` header/cookie findings, `nuclei` matches with template
+  severity/CWE/CVSS, `nmap` open ports, `katana` sensitive-path exposure findings (need
+  `http_exchange` proof unless same-run `curl` captured the URL), archived `httpx`/`dig`/
+  `subfinder` output. Analyzer failures never block finalization (`analysis_error` in summary).
+- Tool catalog: added `nuclei` adapter (bundled read-only templates, `-pt http -ni -duc -c 1
+  -retries 0`, gateway proxy); worker image rebuilt with nuclei binary and
+  `/opt/atrei/nuclei-templates` (3 repository-authored templates).
+- DB: `evidence`, `findings`, `finding_evidence`, `finding_events`, `reports` + migration
+  `0003_m2_evidence_findings`.
+- Reports (`services/reports.py`, `reports/templates/report.html.j2`): Czech + English snapshots
+  stored as self-contained printable HTML (auto-escaped, inline CSS, no scripts/external assets)
+  and `atrei.report.v1` JSON under `<data_dir>/reports/<engagement_id>/` (mode `0600`), SHA-256 of
+  both recorded; download with sandbox CSP, `nosniff`, inline/attachment disposition.
+- API: `/api/v1/evidence` (POST/list/metadata/content/verify), `/api/v1/findings` (list with
+  counts and filters, POST create/merge with evidence ids, detail, attach evidence, status),
+  `/api/v1/reports` (POST generate, list, metadata, download html|json); audit events for evidence,
+  findings and reports.
+- CLI: `atrei findings list|show|status`, `atrei evidence list|show|verify`,
+  `atrei report generate|list|download` (CLI writes audit events for triage/verification and
+  report generation).
+
+**Frontend** (`web/`)
+
+- **Findings** page: engagement/status/severity filters with counts, findings list with severity
+  and status badges, detail with CWE/CVSS v3.1/v4.0, verification reason, triage note and actions
+  (verify / false positive / accept risk / mark fixed / reopen), evidence cards with redacted
+  content viewer and per-evidence integrity verification, history table, report generation (CS/EN)
+  and open/download HTML/JSON links; "Findings" shortcut on engagement cards; run detail shows
+  evidence/new-finding counts and a link to findings; navigation entry; Czech + English strings.
+
+**Verification**
+
+- Backend: `uv run ruff format --check src tests`, `uv run ruff check src tests`, `uv run mypy`
+  clean; `uv run pytest` — 407 passed, 6 skipped (Docker E2E gated by `ATREI_E2E_DOCKER=1`).
+- Docker E2E: `ATREI_E2E_DOCKER=1 uv run pytest tests/e2e` — 6 passed (previous 5 + nuclei →
+  verified finding → redacted evidence integrity → triage → Czech/English reports with
+  download/hash checks).
+- Frontend: `npm test` — 33 passed; `npm run build` clean (451.30 kB JS, 40.31 kB CSS).
+- Live smoke test: `atrei serve --port 8799` + lab container on `atrei-egress`; `curl` + `nuclei`
+  run (2 tasks, 7 findings, 2 evidence) and `nmap` run (1 finding, 1 evidence); nuclei `.env`
+  finding verified with CWE-538 / CVSS 7.5; evidence content redacted (`DB_PASSWORD=[REDACTED]`)
+  and hash-verified; triage accepted_risk → reopen → verified; CS + EN reports generated (8
+  findings, 8 verified) with sandbox CSP and escaping; audit chain valid; CLI `findings list/show`,
+  `evidence list/verify`, `report list/download` checked against the same data directory.
+
+**Notes / deferred**
+
+- `sqlmap` safe read-only modes, TLS certificate inspection and OAST are deferred to M4; automatic
+  findings cover HTTP hardening/exposure indicators and bundled nuclei templates, not exploited
+  vulnerabilities.
+- Redaction is best effort; reports are immutable snapshots.
+- `gh` CLI still not installed; needed for M7 publication under `speed4andy`.
+
+## Next: M3
+
+- Agent runtime: `goals → planner → workers → reporter`, dual execution graph (intended plan vs
+  executed/observed), LLM provider abstraction (OpenAI, Anthropic, OpenAI-compatible, Ollama, mock
+  provider for tests) with profiles/failover/rotation and encrypted-at-rest API keys.
+- Planner/worker prompts treat target content as untrusted; every proposed tool call is normalized
+  and evaluated by the policy engine right before execution.
+- Approval queue for `ASK` decisions (API + UI, audited approve/deny); budgets on by default
+  (tokens, cost, wall time, tool calls, requests/s, fail closed); agent run UI (timeline, steps,
+  decisions, approvals, budget usage, stop).
+

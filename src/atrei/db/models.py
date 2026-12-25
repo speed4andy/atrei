@@ -9,7 +9,18 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -173,3 +184,148 @@ class EgressDecision(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     __table_args__ = (Index("ix_egress_decisions_run_ts", "run_id", "ts"),)
+
+
+class Evidence(Base):
+    """Content-addressed, redacted proof artefact stored under ``<data_dir>/evidence``."""
+
+    __tablename__ = "evidence"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    engagement_id: Mapped[str] = mapped_column(
+        ForeignKey("engagements.id", ondelete="CASCADE"), index=True
+    )
+    run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    run_task_id: Mapped[str | None] = mapped_column(
+        ForeignKey("run_tasks.id", ondelete="SET NULL"), nullable=True
+    )
+    kind: Mapped[str] = mapped_column(String(32), default="tool_output")
+    title: Mapped[str] = mapped_column(String(200))
+    summary: Mapped[str] = mapped_column(Text, default="")
+    sha256: Mapped[str] = mapped_column(String(64), index=True)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    content_type: Mapped[str] = mapped_column(String(64), default="text/plain; charset=utf-8")
+    storage_path: Mapped[str] = mapped_column(String(512))
+    redacted: Mapped[bool] = mapped_column(Boolean, default=True)
+    redactions: Mapped[list[str]] = mapped_column(JSON, default=list)
+    source: Mapped[str] = mapped_column(String(64), default="manual")
+    created_by: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class Finding(Base):
+    """One deduplicated security finding with CWE/CVSS metadata and evidence-backed status."""
+
+    __tablename__ = "findings"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    engagement_id: Mapped[str] = mapped_column(
+        ForeignKey("engagements.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(300))
+    description: Mapped[str] = mapped_column(Text, default="")
+    remediation: Mapped[str] = mapped_column(Text, default="")
+    severity: Mapped[str] = mapped_column(String(16), default="info", index=True)
+    status: Mapped[str] = mapped_column(String(32), default="open", index=True)
+    category: Mapped[str] = mapped_column(String(64), default="general")
+    asset: Mapped[str] = mapped_column(String(512), default="")
+    parameter: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    cwe_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cvss_vector: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    cvss_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cvss_v4_vector: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    confidence: Mapped[str] = mapped_column(String(16), default="medium")
+    # Evidence kind that is required before the finding can become ``verified``.
+    proof_requirement: Mapped[str] = mapped_column(String(32), default="http_exchange")
+    dedupe_key: Mapped[str] = mapped_column(String(64))
+    source_tool: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    verified_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    verification_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("engagement_id", "dedupe_key", name="uq_findings_engagement_dedupe"),
+    )
+
+    evidence_links: Mapped[list[FindingEvidence]] = relationship(
+        back_populates="finding",
+        cascade="all, delete-orphan",
+        order_by="FindingEvidence.id",
+    )
+    events: Mapped[list[FindingEvent]] = relationship(
+        back_populates="finding",
+        cascade="all, delete-orphan",
+        order_by="FindingEvent.id",
+    )
+
+
+class FindingEvidence(Base):
+    """Link between a finding and stored evidence (``proof`` or ``supporting``)."""
+
+    __tablename__ = "finding_evidence"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    finding_id: Mapped[str] = mapped_column(
+        ForeignKey("findings.id", ondelete="CASCADE"), index=True
+    )
+    evidence_id: Mapped[str] = mapped_column(
+        ForeignKey("evidence.id", ondelete="CASCADE"), index=True
+    )
+    relation: Mapped[str] = mapped_column(String(16), default="supporting")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (UniqueConstraint("finding_id", "evidence_id", name="uq_finding_evidence"),)
+
+    finding: Mapped[Finding] = relationship(back_populates="evidence_links")
+    evidence: Mapped[Evidence] = relationship()
+
+
+class FindingEvent(Base):
+    """Append-only history of one finding (creation, evidence, verification, triage)."""
+
+    __tablename__ = "finding_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    finding_id: Mapped[str] = mapped_column(
+        ForeignKey("findings.id", ondelete="CASCADE"), index=True
+    )
+    ts: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    event: Mapped[str] = mapped_column(String(32))
+    actor: Mapped[str] = mapped_column(String(128), default="system")
+    from_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    to_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+    finding: Mapped[Finding] = relationship(back_populates="events")
+
+
+class Report(Base):
+    """Generated HTML + JSON report snapshot for one engagement and language."""
+
+    __tablename__ = "reports"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    engagement_id: Mapped[str] = mapped_column(
+        ForeignKey("engagements.id", ondelete="CASCADE"), index=True
+    )
+    language: Mapped[str] = mapped_column(String(8), default="cs")
+    title: Mapped[str] = mapped_column(String(300))
+    finding_count: Mapped[int] = mapped_column(Integer, default=0)
+    verified_count: Mapped[int] = mapped_column(Integer, default=0)
+    severity_counts: Mapped[dict[str, int]] = mapped_column(JSON, default=dict)
+    status_counts: Mapped[dict[str, int]] = mapped_column(JSON, default=dict)
+    html_sha256: Mapped[str] = mapped_column(String(64), default="")
+    json_sha256: Mapped[str] = mapped_column(String(64), default="")
+    html_path: Mapped[str] = mapped_column(String(512), default="")
+    json_path: Mapped[str] = mapped_column(String(512), default="")
+    generated_by: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

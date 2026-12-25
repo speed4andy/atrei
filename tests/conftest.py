@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session, sessionmaker
 
 from atrei.api.app import create_app
 from atrei.api.deps import CSRF_HEADER
 from atrei.config import Settings
+from atrei.db.migrate import run_migrations
+from atrei.db.session import create_db_engine, make_session_factory
 
 SETUP_TOKEN = "test-setup-token-0123456789abcdef"
 ADMIN_USER = "operator"
@@ -105,3 +108,22 @@ def make_engagement(authed_client: TestClient) -> Callable[..., dict[str, Any]]:
         return engagement
 
     return _make
+
+
+@pytest.fixture
+def db_env(tmp_path: Path) -> Iterator[tuple[Settings, sessionmaker[Session]]]:
+    """Isolated data directory + migrated database for service-level tests."""
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        web_dir=tmp_path / "web-not-built",
+        host="127.0.0.1",
+        port=8787,
+    )
+    settings.ensure_dirs()
+    run_migrations(settings.resolved_database_url)
+    engine = create_db_engine(settings.resolved_database_url)
+    factory = make_session_factory(engine)
+    try:
+        yield settings, factory
+    finally:
+        engine.dispose()

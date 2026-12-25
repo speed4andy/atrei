@@ -1,0 +1,38 @@
+id: atrei-exposed-env
+
+info:
+  name: Exposed Environment File
+  author: atrei
+  severity: high
+  description: |
+    A publicly readable .env file was found. Environment files commonly contain secrets,
+    database credentials, API keys and internal configuration.
+  remediation: |
+    Remove the file from the web root or deny access to it in the web server, and rotate any
+    credentials it may have contained.
+  reference:
+    - https://owasp.org/www-project-top-ten/
+  classification:
+    cvss-metrics: CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N
+    cvss-score: 7.5
+    cwe-id:
+      - CWE-538
+  tags: atrei,exposure,config
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/.env"
+    matchers-condition: and
+    matchers:
+      - type: status
+        status:
+          - 200
+      - type: regex
+        part: body
+        regex:
+          - '(?m)^[A-Z][A-Z0-9_]{2,}\s*=\s*\S+'
+      - type: regex
+        part: body
+        regex:
+          - '(?i)(APP_KEY|APP_SECRET|SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|DB_|DATABASE_URL|AWS_)'

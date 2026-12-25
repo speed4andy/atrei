@@ -399,3 +399,7 @@
   pending trusted publisher configuration on PyPI (project `atrei`).
 - `docs/LAUNCH.md` contains launch texts for X, LinkedIn, Reddit, Hacker News and Czech
   channels; README quick start documents source install and prebuilt GHCR images.
+- PyPI trusted publisher configured with lowercase repository path; `publish-pypi.yml` run
+  51825805776 succeeded. `atrei 1.0.0` is live on PyPI (wheel 380 kB, sdist 619 kB); verified
+  `pip install atrei` in a clean venv (CLI, bundled console and runtime assets present).
+  README now has the PyPI badge and install options A (PyPI) / B (source) / C (GHCR).

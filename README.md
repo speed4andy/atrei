@@ -5,6 +5,7 @@
 **Self-hosted pentest tool for authorized web & network security assessments.**
 
 [![Release](https://img.shields.io/badge/release-1.0.0-2dd4bf)](https://github.com/speed4andy/atrei/releases/tag/v1.0.0)
+[![PyPI](https://img.shields.io/badge/pypi-atrei-2dd4bf)](https://pypi.org/project/atrei/)
 [![License](https://img.shields.io/badge/license-MIT-2dd4bf)](LICENSE)
 [![CI](https://github.com/speed4andy/atrei/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/speed4andy/atrei/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.12%2B-2dd4bf)](pyproject.toml)
@@ -61,7 +62,20 @@ HTML/JSON report, SARIF, Markdown or JSON.
 
 You need a running Docker daemon (Docker Desktop, Colima, …).
 
-**Option A — install from source** (Python 3.12+ with [uv](https://docs.astral.sh/uv/), Node.js
+**Option A — install from PyPI (easiest):**
+
+```bash
+pip install atrei            # or: uv tool install atrei
+atrei runtime build          # builds the bundled Dockerfiles (or use prebuilt images below)
+atrei runtime status         # Docker + images + egress network check
+atrei doctor
+atrei serve                  # http://127.0.0.1:8787
+```
+
+The wheel bundles the built console and the runtime Dockerfiles, so no git checkout or Node build
+is needed.
+
+**Option B — install from source** (Python 3.12+ with [uv](https://docs.astral.sh/uv/), Node.js
 20.19+ or 22.12+):
 
 ```bash
@@ -74,10 +88,10 @@ uv run atrei doctor
 uv run atrei serve              # http://127.0.0.1:8787
 ```
 
-**Option B — prebuilt runtime images (GHCR, linux/amd64 + linux/arm64):**
+**Option C — prebuilt runtime images (GHCR, linux/amd64 + linux/arm64):**
 
 Instead of building the sandbox images locally, pull the published images and point ATREI at
-them:
+them (works with either install option above):
 
 ```bash
 docker pull ghcr.io/speed4andy/atrei/worker:1.0.0

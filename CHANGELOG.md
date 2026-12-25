@@ -28,7 +28,9 @@ below for detailed change lists) plus the M6 hardening work:
   assembles a temporary build context when no source checkout is present.
 - Multi-arch runtime images published to GHCR: `ghcr.io/speed4andy/atrei/worker:1.0.0` and
   `ghcr.io/speed4andy/atrei/gateway:1.0.0` (`linux/amd64`, `linux/arm64`).
-- `publish-pypi.yml` workflow for PyPI trusted publishing and `docs/LAUNCH.md` launch kit.
+- Published: PyPI `atrei 1.0.0` (`pip install atrei`, `uv tool install atrei`) via trusted
+  publishing and GHCR images `ghcr.io/speed4andy/atrei/{worker,gateway}:1.0.0`; launch kit in
+  `docs/LAUNCH.md`.
 - CI package job builds the wheel, installs it in a clean environment and smoke-tests the bundled
   console and runtime assets.
 

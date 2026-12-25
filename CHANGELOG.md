@@ -3,6 +3,28 @@
 All notable changes to ATREI are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses semantic versioning.
 
+## [1.0.0] — 2026-12-25 (M6)
+
+First stable release. Includes everything from milestones M0–M5 (see the milestone sections
+below for detailed change lists) plus the M6 hardening work:
+
+### Added
+
+- Security self-test suite (`tests/test_security_selftest.py`, 10 threat-model-derived tests) and
+  `docs/SECURITY_SELF_TEST.md` control-to-test mapping.
+- `scripts/release.sh` producing wheel, sdist, web bundle and `SHA256SUMS` in `dist/`.
+- CI backend job runs the security self-test explicitly and builds the Python package.
+
+### Changed
+
+- Version bumped to 1.0.0 across the package, CLI, API and web console.
+- Final documentation for 1.0 (README, roadmap, security model, ADR 0001–0008).
+
+### Notes
+
+- Release artifacts are unsigned and checksummed; SBOM/dependency scanning and signing remain
+  manual follow-ups. MCP integrations are intentionally not part of 1.0.
+
 ## [Unreleased] — M5
 
 ### Added
@@ -176,4 +198,5 @@ All notable changes to ATREI are documented in this file. The format follows
 - Documentation: architecture, threat model, security model, roadmap, progress log, ADRs,
   contributing guide; GitHub Actions CI for backend and frontend.
 
+[1.0.0]: https://github.com/speed4andy/atrei/releases/tag/v1.0.0
 [0.1.0]: https://github.com/speed4andy/atrei/releases/tag/v0.1.0

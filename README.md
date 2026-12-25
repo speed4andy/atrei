@@ -3,8 +3,7 @@
 **Safe-by-default autonomous security assessment.** Evidence-first findings, scope enforced in
 code and network, sandboxed tooling, and a local-first web console + CLI.
 
-> ATREI is a work in progress. This README grows with every milestone (M0 → M6). The full
-> publication README is finalized in M7.
+> ATREI 1.0 — safe-by-default autonomous security assessment. Milestones M0–M6 are complete.
 
 ## Why ATREI
 
@@ -37,7 +36,7 @@ it in the code:
 | M4 | Web/API coverage ledger, OAST correlation, retest workflow | ✅ |
 | M5 | Skills pack, memory, notifications, exports, docs | ✅ |
 | M6 | Hardening, security self-test, release 1.0 | 🚧 next |
-| M7 | GitHub publication, full README, release assets | ⏳ |
+| M7 | GitHub publication, full English README, release assets | 🚧 next |
 
 Details: [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/PROGRESS.md](docs/PROGRESS.md)
 
@@ -330,6 +329,19 @@ blocked before reaching the destination, that a running run can be cancelled, th
 the run's internal network has no direct route to the lab or the internet, and that a nuclei
 match becomes a verified CWE/CVSS finding with redacted evidence, triaged and exported into
 Czech/English HTML + JSON reports.
+
+## Security self-test and release (M6)
+
+- **Self-test**: `uv run pytest tests/test_security_selftest.py -q` runs the threat-model-derived
+  regression suite (scope/metadata bypass, gateway loopback blocking, prompt-injected planner
+  steps, untrusted-output handling, report escaping, evidence and audit tamper detection, OAST
+  redaction, bind guard, CSRF). The mapping of controls to tests is in
+  [docs/SECURITY_SELF_TEST.md](docs/SECURITY_SELF_TEST.md).
+- **Release build**: `./scripts/release.sh` runs all gates (ruff, mypy, pytest, security self-test,
+  web tests + build) and writes `dist/atrei-1.0.0-py3-none-any.whl`, `dist/atrei-1.0.0.tar.gz`,
+  `dist/atrei-web-1.0.0.tar.gz` and `dist/SHA256SUMS`.
+- **Version 1.0.0.** Artifacts are unsigned and checksummed; verify `SHA256SUMS` after download.
+  SBOM generation and dependency scanning are recommended in your own CI before redistribution.
 
 ## Safety boundaries (non-negotiable)
 

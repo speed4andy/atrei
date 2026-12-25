@@ -220,13 +220,23 @@ findings in a scoped way.
       cover integration needs without adding an external protocol client to the trust boundary).
 - [ ] Editing UI for memory/notifications: API/CLI only in 1.0.
 
-## M6 — Hardening, security self-test, 1.0
+## M6 — Hardening, security self-test, release 1.0 (done)
 
-- Security self-test suite derived from `THREAT_MODEL.md` (scope bypass, prompt injection,
-  gateway bypass, tamper detection, report escaping).
-- Dependency, secret and container image scanning in CI; SBOM; reproducible release builds.
-- Rate limiting and audit append safety for multi-process deployments; PostgreSQL verification.
-- Version 1.0.0 release artifacts and migration notes.
+- [x] Security self-test suite (`tests/test_security_selftest.py`, 10 tests) derived from the
+      threat model: policy scope/metadata bypass attempts, gateway loopback/metadata blocking,
+      prompt-injected planner steps denied and never executed, untrusted output wrapping in
+      reporter prompts, report escaping and evidence redaction, evidence tamper detection, audit
+      chain tamper detection, OAST callback redaction, non-loopback bind guard, CSRF enforcement.
+- [x] `docs/SECURITY_SELF_TEST.md` mapping controls to tests; CI backend job runs the self-test
+      explicitly and builds the Python package.
+- [x] Version bumped to **1.0.0** (`pyproject.toml`, `atrei.__version__`, web package, UI fallback,
+      tests).
+- [x] `scripts/release.sh`: runs backend gates, security self-test and web tests/build, then
+      produces `dist/atrei-1.0.0-py3-none-any.whl`, `dist/atrei-1.0.0.tar.gz`,
+      `dist/atrei-web-1.0.0.tar.gz` and `dist/SHA256SUMS`.
+- [x] Documentation finalized for 1.0 (README, changelog, roadmap, progress, ADR 0001–0008).
+- [ ] Signed release / SBOM / dependency scanning automation remain manual follow-ups (release
+      artifacts are unsigned and checksummed). Read-only MCP integrations are not part of 1.0.
 
 ## M7 — Publication
 

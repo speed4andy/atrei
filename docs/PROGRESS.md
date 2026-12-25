@@ -299,8 +299,37 @@
   (API/CLI cover them).
 - `gh` CLI still not installed; needed for M7 publication under `speed4andy`.
 
-## Next: M6
+## 2026-12-25 — M6 complete (release 1.0.0)
 
-- Security self-test suite derived from THREAT_MODEL.md, release 1.0.0 version bump, wheel/sdist
-  build and checksums, CI updates, final documentation polish.
+**Hardening & release**
+
+- Security self-test suite `tests/test_security_selftest.py` (10 tests): policy scope bypass and
+  metadata/loopback attempts, gateway loopback/metadata blocking even when scoped, prompt-injected
+  planner steps denied and never executed, planner/reporter prompt trust boundaries, report
+  escaping + evidence redaction, evidence tamper detection, audit-chain tamper detection, OAST
+  callback redaction, non-loopback bind guard, CSRF enforcement. Mapping in
+  `docs/SECURITY_SELF_TEST.md`.
+- Version 1.0.0 across `pyproject.toml`, `atrei.__version__`, web package/UI fallback and tests.
+- `scripts/release.sh`: runs ruff format/check, mypy, full pytest, security self-test and web
+  tests/build, then emits `dist/atrei-1.0.0-py3-none-any.whl`, `dist/atrei-1.0.0.tar.gz`,
+  `dist/atrei-web-1.0.0.tar.gz` and `dist/SHA256SUMS`.
+- CI backend job runs the security self-test explicitly and builds the package (`uv build`).
+
+**Verification**
+
+- `./scripts/release.sh` exit 0: backend 475 passed, 9 skipped (Docker E2E gated); security
+  self-test 10 passed; frontend 36 passed + production build; artifacts built and checksummed.
+- Docker E2E suite unchanged from M4: 9 tests (run with `ATREI_E2E_DOCKER=1`).
+
+**Notes / follow-ups**
+
+- Release artifacts are unsigned; SBOM/dependency scanning and signing remain operator/CI
+  follow-ups. Read-only MCP integrations and memory/notification UI are out of scope for 1.0.
+- `gh` CLI still not installed; needed for M7 publication under `speed4andy`.
+
+## Next: M7
+
+- Publish the repository publicly under `speed4andy/atrei` with a complete English README,
+  release tag `v1.0.0` and built artifacts/checksums.
+
 

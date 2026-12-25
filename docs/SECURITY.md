@@ -3,7 +3,7 @@
 This document explains how to run ATREI safely and what to do when something looks wrong. See
 [THREAT_MODEL.md](THREAT_MODEL.md) for assets, adversaries and control rationale.
 
-## Supported deployment (M0–M5)
+## Supported deployment (M0–M6)
 
 - **Single operator, local machine.** Run `atrei serve` on loopback (`127.0.0.1:8787` by default)
   and open the console in a local browser.
@@ -182,6 +182,16 @@ Docker containers orchestrated by the local ATREI server:
   for asset/CWE values. JSON/SARIF contain no evidence excerpts or secrets.
 - **OpenAPI/Markdown/YAML inputs**: skill files are bundled and read-only; OpenAPI import bounds
   (2 MB, 500 endpoints) apply as in M4.
+
+## Security self-test (M6)
+
+`tests/test_security_selftest.py` exercises the threat-model controls end to end at the layer
+where they are enforced (policy scope/metadata bypass attempts, gateway loopback/metadata
+blocking, prompt-injected planner steps being denied without execution, reporter untrusted-data
+wrapping, report escaping, evidence and audit tamper detection, OAST callback redaction, bind
+guard, CSRF). `docs/SECURITY_SELF_TEST.md` maps each control to the test that covers it. Run it
+with `uv run pytest tests/test_security_selftest.py -q`; release builds via `scripts/release.sh`
+run it together with all other gates.
 
 ## Authorization requirement
 

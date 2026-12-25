@@ -61,7 +61,7 @@ export function AppShell({
     queryFn: systemApi.health,
     staleTime: Infinity,
   });
-  const version = health.data?.version ?? "0.1.0";
+  const version = health.data?.version ?? "1.0.0";
 
   const go = (next: RouteName) => {
     setMenuOpen(false);

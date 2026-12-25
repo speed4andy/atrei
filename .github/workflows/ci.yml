@@ -32,7 +32,11 @@ jobs:
       - name: Mypy
         run: uv run mypy
       - name: Pytest
-        run: uv run pytest
+        run: uv run pytest -o addopts="" -q
+      - name: Security self-test
+        run: uv run pytest tests/test_security_selftest.py -o addopts="" -q
+      - name: Build package
+        run: uv build --out-dir dist
 
   e2e-docker:
     name: Docker e2e (sandbox runtime)

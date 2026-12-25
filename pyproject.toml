@@ -1,6 +1,6 @@
 [project]
 name = "atrei"
-version = "0.1.0"
+version = "1.0.0"
 description = "ATREI — safe-by-default autonomous security assessment platform"
 readme = "README.md"
 requires-python = ">=3.12"

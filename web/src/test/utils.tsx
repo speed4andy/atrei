@@ -120,7 +120,7 @@ export const summaryFixture: DashboardSummary = {
   audit_entries: 7,
   audit_chain_valid: true,
   policy_rules: 15,
-  version: "0.1.0",
+  version: "1.0.0",
 };
 
 export function engagementFixture(overrides: Partial<Engagement> = {}): Engagement {

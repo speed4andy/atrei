@@ -40,7 +40,7 @@ def invoke(*args: str) -> Any:
 def test_version_and_help() -> None:
     version = invoke("--version")
     assert version.exit_code == 0
-    assert "ATREI 0.1.0" in version.output
+    assert "ATREI 1.0.0" in version.output
     help_result = invoke("--help")
     assert help_result.exit_code == 0
     for command in ("serve", "doctor", "policy", "db"):

@@ -481,4 +481,4 @@ def test_dashboard_summary(
     assert summary["audit_entries"] >= 3
     assert summary["audit_chain_valid"] is True
     assert summary["policy_rules"] == len(DEFAULT_RULES)
-    assert summary["version"] == "0.1.0"
+    assert summary["version"] == "1.0.0"

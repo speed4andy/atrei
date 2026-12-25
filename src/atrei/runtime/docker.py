@@ -7,10 +7,13 @@ to audit and to run on Docker Desktop / Colima / Podman-compatible CLIs.
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import shutil
 import subprocess
+import tempfile
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,6 +22,9 @@ from atrei.config import Settings
 EGRESS_NETWORK_LABEL = "atrei.role=egress"
 RUN_LABEL_PREFIX = "atrei.run"
 
+PACKAGE_DIR = Path(__file__).resolve().parents[1]
+RUNTIME_ASSETS_DIR = PACKAGE_DIR / "runtime_assets"
+
 
 class DockerError(RuntimeError):
     """Raised when a Docker CLI operation fails or the daemon is unavailable."""
@@ -26,6 +32,47 @@ class DockerError(RuntimeError):
 
 def repo_root() -> Path:
     return Path(__file__).resolve().parents[3]
+
+
+def _has_dockerfiles(root: Path) -> bool:
+    return (root / "docker" / "worker" / "Dockerfile").is_file() and (
+        root / "docker" / "gateway" / "Dockerfile"
+    ).is_file()
+
+
+@contextlib.contextmanager
+def build_context() -> Iterator[Path]:
+    """Yield the Docker build context root used by :func:`build_images`.
+
+    Source checkouts (including editable installs and the test suite) build from the repository
+    root. Installed wheels and sdists carry a self-contained copy of the Dockerfiles, worker
+    files, project metadata and built console under ``atrei/runtime_assets``; for those, a
+    temporary context is assembled with the installed package source, which the gateway image's
+    ``pip install .`` needs.
+    """
+    root = repo_root()
+    if _has_dockerfiles(root):
+        yield root
+        return
+    if not _has_dockerfiles(RUNTIME_ASSETS_DIR):
+        raise DockerError(
+            "Docker build files were not found; run ATREI from a source checkout or install the "
+            "release package that bundles the runtime assets"
+        )
+    temp = Path(tempfile.mkdtemp(prefix="atrei-build-"))
+    try:
+        shutil.copytree(RUNTIME_ASSETS_DIR, temp, dirs_exist_ok=True)
+        shutil.copytree(
+            PACKAGE_DIR,
+            temp / "src" / "atrei",
+            ignore=shutil.ignore_patterns(
+                "__pycache__", "*.pyc", "*.pyo", ".DS_Store", "webui", "runtime_assets"
+            ),
+            dirs_exist_ok=True,
+        )
+        yield temp
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
 
 
 def run_docker(
@@ -242,27 +289,41 @@ def build_images(
     gateway: bool = True,
     timeout: float = 1800.0,
 ) -> dict[str, str]:
-    """Build the worker and/or gateway images from the repository Dockerfiles."""
-    root = repo_root()
+    """Build the worker and/or gateway images from the repository (or bundled) Dockerfiles."""
     results: dict[str, str] = {}
-    if worker:
-        completed = run_docker(
-            settings,
-            ["build", "-f", "docker/worker/Dockerfile", "-t", settings.worker_image, str(root)],
-            timeout=timeout,
-        )
-        if completed.returncode != 0:
-            raise DockerError(f"worker image build failed: {_error_tail(completed, 5)}")
-        results[settings.worker_image] = "built"
-    if gateway:
-        completed = run_docker(
-            settings,
-            ["build", "-f", "docker/gateway/Dockerfile", "-t", settings.gateway_image, str(root)],
-            timeout=timeout,
-        )
-        if completed.returncode != 0:
-            raise DockerError(f"gateway image build failed: {_error_tail(completed, 5)}")
-        results[settings.gateway_image] = "built"
+    with build_context() as root:
+        if worker:
+            completed = run_docker(
+                settings,
+                [
+                    "build",
+                    "-f",
+                    str(root / "docker" / "worker" / "Dockerfile"),
+                    "-t",
+                    settings.worker_image,
+                    str(root),
+                ],
+                timeout=timeout,
+            )
+            if completed.returncode != 0:
+                raise DockerError(f"worker image build failed: {_error_tail(completed, 5)}")
+            results[settings.worker_image] = "built"
+        if gateway:
+            completed = run_docker(
+                settings,
+                [
+                    "build",
+                    "-f",
+                    str(root / "docker" / "gateway" / "Dockerfile"),
+                    "-t",
+                    settings.gateway_image,
+                    str(root),
+                ],
+                timeout=timeout,
+            )
+            if completed.returncode != 0:
+                raise DockerError(f"gateway image build failed: {_error_tail(completed, 5)}")
+            results[settings.gateway_image] = "built"
     return results
 
 

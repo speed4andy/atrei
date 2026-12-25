@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -229,8 +230,8 @@ def test_build_images_and_failures(docker: Any, settings: Settings) -> None:
         settings.gateway_image: "built",
     }
     assert len(fake.calls) == 2
-    assert "docker/worker/Dockerfile" in fake.calls[0]
-    assert "docker/gateway/Dockerfile" in fake.calls[1]
+    assert any(str(arg).endswith("docker/worker/Dockerfile") for arg in fake.calls[0])
+    assert any(str(arg).endswith("docker/gateway/Dockerfile") for arg in fake.calls[1])
     assert settings.worker_image in fake.calls[0]
     assert str(dk.repo_root()) in fake.calls[0]
 
@@ -243,12 +244,52 @@ def test_build_images_and_failures(docker: Any, settings: Settings) -> None:
         dk.build_images(settings, worker=True, gateway=False)
 
     def gateway_fails(args: list[str]) -> Any:
-        if "docker/gateway/Dockerfile" in args:
+        if any(str(arg).endswith("docker/gateway/Dockerfile") for arg in args):
             return _completed(args, 1, err="gateway boom")
         return _completed(args, 0)
 
     docker(gateway_fails)
     with pytest.raises(dk.DockerError, match="gateway image build failed"):
+        dk.build_images(settings)
+
+
+def test_build_images_from_installed_package_layout(
+    docker: Any,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """An installed wheel has no repository checkout; bundled assets form the build context."""
+    monkeypatch.setattr(dk, "repo_root", lambda: tmp_path / "missing-checkout")
+    assets = tmp_path / "assets"
+    (assets / "docker" / "worker").mkdir(parents=True)
+    (assets / "docker" / "gateway").mkdir(parents=True)
+    (assets / "docker" / "worker" / "Dockerfile").write_text("FROM scratch\n")
+    (assets / "docker" / "gateway" / "Dockerfile").write_text("FROM scratch\n")
+    (assets / "pyproject.toml").write_text("[project]\nname = 'atrei'\n")
+    (assets / "README.md").write_text("readme\n")
+    (assets / "LICENSE").write_text("MIT\n")
+    monkeypatch.setattr(dk, "RUNTIME_ASSETS_DIR", assets)
+    seen: list[Path] = []
+
+    def handler(args: list[str]) -> Any:
+        context = Path(args[-1])
+        assert (context / "src" / "atrei" / "__init__.py").is_file()
+        assert (context / "pyproject.toml").is_file()
+        assert (context / "docker" / "worker" / "Dockerfile").is_file()
+        seen.append(context)
+        return _completed(args, 0)
+
+    docker(handler)
+    assert dk.build_images(settings) == {
+        settings.worker_image: "built",
+        settings.gateway_image: "built",
+    }
+    assert len(seen) == 2 and seen[0] == seen[1]
+    assert not seen[0].exists(), "temporary build context should be cleaned up"
+
+    monkeypatch.setattr(dk, "RUNTIME_ASSETS_DIR", tmp_path / "no-assets")
+    with pytest.raises(dk.DockerError, match="Docker build files were not found"):
         dk.build_images(settings)
 
 

@@ -36,8 +36,6 @@ jobs:
         run: uv run pytest -o addopts="" -q
       - name: Security self-test
         run: uv run pytest tests/test_security_selftest.py -o addopts="" -q
-      - name: Build package
-        run: uv build --out-dir dist
 
   e2e-docker:
     name: Docker e2e (sandbox runtime)
@@ -77,3 +75,50 @@ jobs:
         run: npm run build
       - name: Test
         run: npm test
+
+  package:
+    name: Package (wheel smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web console
+        working-directory: web
+        run: npm ci && npm run build
+      - name: Prepare package assets
+        run: ./scripts/prepare-package.sh
+      - name: Build sdist and wheel
+        run: uv build --out-dir python-dist
+      - name: Inspect wheel contents
+        run: |
+          python3 - <<'PY'
+          import glob, zipfile
+          wheel = glob.glob("python-dist/atrei-*.whl")[0]
+          names = zipfile.ZipFile(wheel).namelist()
+          assert any(n.startswith("atrei/webui/") for n in names), "console missing from wheel"
+          assert any(n.startswith("atrei/runtime_assets/docker/worker/") for n in names), "docker assets missing"
+          print(f"{wheel}: {len(names)} files")
+          PY
+      - name: Install wheel in a clean environment and smoke-test it
+        run: |
+          python3 -m venv /tmp/atrei-wheel-venv
+          /tmp/atrei-wheel-venv/bin/pip install --quiet --upgrade pip
+          /tmp/atrei-wheel-venv/bin/pip install --quiet python-dist/atrei-*.whl
+          /tmp/atrei-wheel-venv/bin/atrei --version
+          cd /tmp
+          /tmp/atrei-wheel-venv/bin/python - <<'PY'
+          from atrei.config import Settings
+          from atrei.runtime import docker as dk
+
+          web = Settings(data_dir="/tmp/atrei-wheel-data").find_web_dir()
+          assert web is not None and (web / "index.html").is_file(), web
+          assert dk._has_dockerfiles(dk.RUNTIME_ASSETS_DIR)
+          print("wheel smoke ok; console at", web)
+          PY

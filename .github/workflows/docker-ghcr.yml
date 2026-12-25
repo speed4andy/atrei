@@ -1,0 +1,39 @@
+name: Docker images (GHCR)
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  images:
+    name: Build and push worker + gateway images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version
+        id: version
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -1)"
+          test -n "$version"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Log in to GitHub Container Registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and push images
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          for name in worker gateway; do
+            image="ghcr.io/speed4andy/atrei-${name}"
+            echo "Building ${image}:${VERSION}"
+            docker build -f "docker/${name}/Dockerfile" -t "${image}:${VERSION}" -t "${image}:latest" .
+            docker push "${image}:${VERSION}"
+            docker push "${image}:latest"
+          done

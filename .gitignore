@@ -21,6 +21,8 @@ web/coverage/
 
 # Local data
 .atrei/
+src/atrei/webui/
+src/atrei/runtime_assets/
 .atrei-e2e-*/
 .env
 *.log

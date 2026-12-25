@@ -3,6 +3,25 @@
 All notable changes to ATREI are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses semantic versioning.
 
+## [Unreleased] — M5
+
+### Added
+
+- Skills pack (`src/atrei/skills/*.md`: `web-recon`, `api-review`; read-only Markdown bundled in
+  the wheel), `GET /api/v1/skills`, and `skills` selection on agent runs (≤ 5) rendered into the
+  planner prompt as methodology hints that never override policy/approvals/budgets.
+- Engagement memory (`engagement_memories`): operator notes per engagement with pinned flag, API
+  (`GET/POST /engagements/{id}/memories`, `DELETE /memories/{id}`), audit events
+  `memory.created/deleted`, injected into planner prompts as data (not reporter prompts).
+- Webhook notifications (`notification_channels`): channels with URL/event subscription/enabled,
+  API CRUD (`/api/v1/notifications/channels`), audited changes, best-effort safe JSON delivery for
+  `approval.requested` and `agent_run.finished` (identifiers/statuses/counters only, 5 s timeout).
+- Exports: `GET /api/v1/engagements/{id}/export?format=sarif|markdown|json` and
+  `atrei report export` — SARIF 2.1.0, Markdown summary and `atrei.export.v1` JSON; audited
+  `findings.exported`.
+- DB migration `0006_m5_workspace`; tests for skills/memory/notifications/exports services, agent
+  prompt integration and notification emission, API and CLI; ADR 0008 and docs.
+
 ## [Unreleased] — M4
 
 ### Added

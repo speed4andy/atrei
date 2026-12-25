@@ -240,11 +240,28 @@ Rationale: [ADR 0006](adr/0006-agent-runtime-goals-plan-policy-approvals.md).
 
 Rationale: [ADR 0007](adr/0007-coverage-oast-retest.md).
 
+### Skills, memory, notifications and exports (M5)
+
+- `src/atrei/skills/` ships read-only Markdown methodology skills (`web-recon`, `api-review`) with
+  simple front matter; `render_skills` validates/caps them (≤ 5 selected, ≤ 3000 chars) and the
+  planner prompt receives them under an explicit "hints, not permissions" heading
+  (`agent_runs.skills`, `GET /api/v1/skills`).
+- `engagement_memories` stores operator notes (title/content/pinned, ≤ 200 per engagement) via
+  `/api/v1/engagements/{id}/memories` and `DELETE /api/v1/memories/{id}`; `memory_prompt_text`
+  puts pinned/recent notes into the planner prompt as data (never reporter prompts).
+- `notification_channels` + `services/notifications.py` deliver best-effort JSON webhooks for
+  `approval.requested` and `agent_run.finished` (`{source, event, ts, data}` with safe counters
+  only, 5 s timeout); channels are managed at `/api/v1/notifications/channels`.
+- `services/exports.py` renders SARIF 2.1.0, Markdown and `atrei.export.v1` JSON on demand
+  (`GET /api/v1/engagements/{id}/export?format=...`, `atrei report export`), audited as
+  `findings.exported`.
+- Migration `0006_m5_workspace`; rationale in [ADR 0008](adr/0008-skills-memory-notifications-exports.md).
+
 ### API (`src/atrei/api/`)
 
 FastAPI with `/api/v1` routes for auth, engagements, policy, audit, system status, tools, runs,
 evidence, findings, reports, LLM profiles, agent runs, approvals, coverage, OAST tokens and the
-public OAST callback relay.
+public OAST callback relay, skills, engagement memory, notification channels and finding exports.
 OpenAPI and Swagger/ReDoc are available at `/api/docs` and `/api/redoc` (loopback only). The
 built React console is served from `/` when present.
 
@@ -328,6 +345,7 @@ Typer application:
 - `atrei approvals list|approve|deny` — operator approval queue for ASK-level steps
 - `atrei coverage import|show` — OpenAPI import and coverage ledger (tested endpoints, gaps)
 - `atrei oast create|list` — out-of-band interaction tokens and callback correlation
+- `atrei report export` — SARIF 2.1.0 / Markdown / JSON finding exports
 
 ## Target runtime architecture (M4–M6)
 

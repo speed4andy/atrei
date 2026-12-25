@@ -264,9 +264,43 @@
   for internet-reachable callbacks and keep the API on loopback.
 - `gh` CLI still not installed; needed for M7 publication under `speed4andy`.
 
-## Next: M5
+## 2026-12-25 — M5 complete
 
-- Skills pack (methodology notes injected into planner prompts), engagement memory with operator
-  review, notifications (safe webhook payloads for approval requests / run completion), Markdown
-  and SARIF exports, and completion of operator documentation in English and Czech.
+**Backend & interfaces**
+
+- Skills pack (`src/atrei/skills/`): read-only Markdown skills `web-recon`, `api-review` with front
+  matter, bundled in the wheel; `GET /api/v1/skills`; up to 5 skills selectable per agent run
+  (`agent_runs.skills`) and rendered into planner prompts as "hints, not permissions".
+- Engagement memory (`services/memory.py`, `engagement_memories`): title/content/pinned notes
+  (≤ 200 per engagement) via `GET/POST /api/v1/engagements/{id}/memories` and
+  `DELETE /api/v1/memories/{id}`; audited; pinned/recent notes injected into planner prompts as
+  data (never reporter prompts).
+- Webhook notifications (`services/notifications.py`, `notification_channels`): channel CRUD API,
+  audited; best-effort JSON POST for `approval.requested` (emitted when a run pauses with pending
+  approvals) and `agent_run.finished` (status/counters) with fixed safe envelope and 5 s timeout.
+- Exports (`services/exports.py`): SARIF 2.1.0, Markdown and `atrei.export.v1` JSON via
+  `GET /api/v1/engagements/{id}/export?format=...` and `atrei report export`; audited
+  `findings.exported`.
+- DB migration `0006_m5_workspace` (`agent_runs.skills`, `engagement_memories`,
+  `notification_channels`).
+
+**Verification**
+
+- Backend: ruff format/check, mypy clean; `uv run pytest` — 465 passed, 9 skipped.
+- Frontend: unchanged from M4 — 36 passed; build clean (495.94 kB JS, 45.47 kB CSS).
+- Docker E2E: unchanged from M4 — 9 passed.
+- Skills, memory, notifications and export services are covered by unit/API/CLI tests; the agent
+  prompt integration test asserts skills + memory appear in the planner prompt and that
+  `approval.requested` / `agent_run.finished` webhooks carry only safe identifiers/counters.
+
+**Notes / deferred**
+
+- Read-only MCP integrations and memory/notification UI are intentionally not part of 1.0
+  (API/CLI cover them).
+- `gh` CLI still not installed; needed for M7 publication under `speed4andy`.
+
+## Next: M6
+
+- Security self-test suite derived from THREAT_MODEL.md, release 1.0.0 version bump, wheel/sdist
+  build and checksums, CI updates, final documentation polish.
 

@@ -71,6 +71,7 @@ from atrei.services.evidence import (
     read_evidence_content,
     verify_evidence_blob,
 )
+from atrei.services.exports import EXPORT_FORMATS, ExportError, ExportNotFound, build_export
 from atrei.services.findings import (
     FindingConflict,
     FindingValidationError,
@@ -1103,6 +1104,48 @@ def report_list(
             f"{item['id']}  {item['language']}  findings={item['finding_count']} "
             f"(verified={item['verified_count']})  {item['created_at']}  {item['title'][:60]}"
         )
+
+
+@report_app.command("export")
+def report_export(
+    engagement_id: Annotated[str, typer.Argument(help="Engagement id.")],
+    format: Annotated[
+        str, typer.Option("--format", "-f", help="sarif, markdown or json.")
+    ] = "sarif",
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write to this file instead of stdout.")
+    ] = None,
+) -> None:
+    """Export findings as SARIF 2.1.0, Markdown or structured JSON."""
+    if format not in EXPORT_FORMATS:
+        typer.secho(
+            f"Unsupported format '{format}' (choose from: {', '.join(EXPORT_FORMATS)}).",
+            fg="red",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    _settings, session_factory, audit = _storage_context()
+    with session_factory() as session:
+        try:
+            data, _media_type, extension = build_export(session, engagement_id, format)
+        except ExportNotFound as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(code=1) from exc
+        except ExportError as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(code=2) from exc
+    audit.record(
+        "cli",
+        "findings.exported",
+        subject=engagement_id,
+        details={"format": format, "bytes": len(data)},
+    )
+    if output is not None:
+        output.write_bytes(data)
+        typer.secho(f"Saved {format} export ({len(data)} B) to {output}", fg="green")
+    else:
+        typer.echo(data.decode("utf-8", errors="replace"), nl=False)
+    del extension
 
 
 @report_app.command("download")

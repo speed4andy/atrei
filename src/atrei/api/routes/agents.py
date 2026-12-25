@@ -230,6 +230,7 @@ def create_agent_run_endpoint(
             planner_profile=payload.planner_profile,
             worker_profile=payload.worker_profile,
             reporter_profile=payload.reporter_profile,
+            skills=payload.skills,
             budget=payload.budget.model_dump(exclude_none=True),
             created_by=auth.user.username,
         )

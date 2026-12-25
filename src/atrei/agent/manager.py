@@ -59,6 +59,8 @@ from atrei.services.agents import (
     empty_usage,
 )
 from atrei.services.engagements import policy_context_from_engagement
+from atrei.services.memory import memory_prompt_text
+from atrei.services.notifications import send_notifications
 from atrei.services.runs import (
     RunConflict,
     RunNotFound,
@@ -66,6 +68,7 @@ from atrei.services.runs import (
     read_text_capped,
     task_output_paths,
 )
+from atrei.skills import render_skills
 from atrei.tools.catalog import TOOL_SPECS, build_invocation
 
 APPROVAL_TTL = timedelta(hours=24)
@@ -538,6 +541,8 @@ class AgentManager:
         budget: dict[str, Any] = {}
         usage: dict[str, Any] = {}
         allowed_tools: set[str] = set()
+        skills_text = ""
+        memory_text = ""
         with self.session_factory() as session:
             run = session.get(AgentRun, agent_run_id)
             if run is None or run.status in TERMINAL_AGENT_STATUSES:
@@ -554,6 +559,14 @@ class AgentManager:
                     allowed_tools = {
                         str(name).strip().lower() for name in (engagement_obj.allowed_tools or [])
                     }
+                    try:
+                        skills_text = render_skills(list(run.skills or []))
+                    except Exception:
+                        skills_text = ""
+                    try:
+                        memory_text = memory_prompt_text(session, run.engagement_id)
+                    except Exception:
+                        memory_text = ""
         if finished:
             return "stop"
         if cancel_now:
@@ -592,6 +605,8 @@ class AgentManager:
                 goal=goal_text,
                 max_steps=max_steps,
                 tools=tools,
+                skills_text=skills_text,
+                memory_text=memory_text,
             ),
             max_output_tokens=max(64, min(1024, remaining_tokens)),
             temperature=0.1,
@@ -845,6 +860,15 @@ class AgentManager:
             )
             return "stop"
         if pending_count > 0:
+            self._notify(
+                "approval.requested",
+                {
+                    "agent_run_id": agent_run_id,
+                    "engagement_id": engagement.id,
+                    "goal": goal_text[:200],
+                    "pending_approvals": pending_count,
+                },
+            )
             return "paused"
         return "continue"
 
@@ -1218,6 +1242,25 @@ class AgentManager:
             self.audit.record(
                 "runtime", "agent_run.finished", subject=agent_run_id, details=details
             )
+        self._notify(
+            "agent_run.finished",
+            {
+                "agent_run_id": agent_run_id,
+                "status": status,
+                "error": error[:200] if error else None,
+                "steps_total": details.get("steps_total", 0),
+                "steps_done": details.get("steps_done", 0),
+                "steps_failed": details.get("steps_failed", 0),
+                "steps_denied": details.get("steps_denied", 0),
+                "total_tokens": details.get("total_tokens", 0),
+                "cost_usd": details.get("cost_usd", 0.0),
+                "tool_calls": details.get("tool_calls", 0),
+            },
+        )
+
+    def _notify(self, event: str, payload: dict[str, Any]) -> None:
+        with contextlib.suppress(Exception):
+            send_notifications(self.session_factory, event, payload)
 
     # ------------------------------------------------------------------ default step executor
 

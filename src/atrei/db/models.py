@@ -370,6 +370,7 @@ class AgentRun(Base):
     planner_profile: Mapped[str | None] = mapped_column(String(64), nullable=True)
     worker_profile: Mapped[str | None] = mapped_column(String(64), nullable=True)
     reporter_profile: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    skills: Mapped[list[str]] = mapped_column(JSON, default=list)
     budget: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     usage: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     plan: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
@@ -515,3 +516,35 @@ class OastToken(Base):
     first_callback_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_callback_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     callbacks: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+
+
+class EngagementMemory(Base):
+    """Operator-reviewed engagement notes injected into planner prompts as data."""
+
+    __tablename__ = "engagement_memories"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    engagement_id: Mapped[str] = mapped_column(
+        ForeignKey("engagements.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(200), default="")
+    content: Mapped[str] = mapped_column(Text, default="")
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class NotificationChannel(Base):
+    """Webhook channel for safe agent lifecycle notifications (no secrets or tool output)."""
+
+    __tablename__ = "notification_channels"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    name: Mapped[str] = mapped_column(String(80), default="")
+    url: Mapped[str] = mapped_column(String(1024), default="")
+    events: Mapped[list[str]] = mapped_column(JSON, default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)

@@ -182,6 +182,19 @@ and M6 adds signed release artifacts). Tenant isolation does not exist: ATREI is
 - Bounded coverage/OAST tables: endpoint rows deduplicated per (engagement, method, path), callback
   history trimmed to 25 entries, evidence content capped by `max_evidence_bytes`.
 
+### Skills, memory, notifications and exports (M5, implemented)
+
+- Skills are bundled read-only Markdown rendered as methodology hints in the planner prompt;
+  engagement memory notes are operator data. Both appear under headings that state they are not
+  permissions, and the policy engine, approval queue, budgets and sandbox remain authoritative.
+  Memory is excluded from reporter prompts and from outbound webhook payloads.
+- Notification webhooks only carry identifiers, statuses and counters (`approval.requested`,
+  `agent_run.finished`) to operator-configured http/https URLs; failures are best effort and
+  cannot block or alter runs. Endpoints are operator-controlled by design.
+- Exports (SARIF 2.1.0, Markdown, JSON) are authenticated downloads with `nosniff` and attachment
+  disposition; they contain finding metadata and evidence hashes/titles, not evidence excerpts,
+  secrets or tool output, and only fixed enum values are interpolated into structure.
+
 ## Prompt injection and “agent goes rogue” scenarios
 
 | Scenario | Why ATREI resists |
@@ -219,6 +232,10 @@ and M6 adds signed release artifacts). Tenant isolation does not exist: ATREI is
   callbacks (targets may call back from arbitrary addresses).
 - Coverage is only as complete as the imported OpenAPI spec and captured evidence; endpoints that
   appear in neither are not listed. `sqlmap` and TLS checks are not part of 1.0.
+- Webhook payloads and endpoints are operator-supplied; webhook delivery does not retry and has
+  no signature. Memory notes are trusted operator input rendered as prompt data (prompt injection
+  through memory is contained by the deterministic policy/approval layer, like any other prompt
+  text).
 - `sqlmap` safe modes and TLS certificate inspection are not part of M2; automatic checks are
   limited to offline analysis, bundled nuclei templates and safe HTTP probes.
 - `nmap` executes through `proxychains-ng` so its `connect()` calls go through the gateway's

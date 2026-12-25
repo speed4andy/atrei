@@ -3,7 +3,7 @@
 This document explains how to run ATREI safely and what to do when something looks wrong. See
 [THREAT_MODEL.md](THREAT_MODEL.md) for assets, adversaries and control rationale.
 
-## Supported deployment (M0–M4)
+## Supported deployment (M0–M5)
 
 - **Single operator, local machine.** Run `atrei serve` on loopback (`127.0.0.1:8787` by default)
   and open the console in a local browser.
@@ -162,6 +162,27 @@ Docker containers orchestrated by the local ATREI server:
   audited (`finding.retest_requested`); re-observation reopens only `fixed` findings — operator
   triage `false_positive` and `accepted_risk` are never overridden.
 
+## Skills, memory, notifications and exports (M5)
+
+- **Prompt inputs stay data.** Selected skills and engagement memory are operator-controlled
+  context with explicit "not permissions" headings; they cannot alter policy, approvals, budgets
+  or the sandbox catalog. Memory notes are validated (length/title) and never contain secrets by
+  policy; they are not sent to reporter prompts or third parties.
+- **Webhooks are explicit and safe by payload.** Notification URLs are operator-configured
+  http/https endpoints without embedded credentials; the outbound POST happens only for enabled
+  channels subscribed to the event, with a 5 s timeout and a fixed envelope
+  `{source, event, ts, data}` containing identifiers, statuses and counters only — never goal
+  text, prompts, tool output, evidence content, URLs of targets or secrets. Delivery failures are
+  ignored and never affect a run. Channel changes are audited. Because the URL is operator chosen,
+  it is an intentional outbound call; do not point it at untrusted endpoints.
+- **Exports are read-only downloads.** `GET /api/v1/engagements/{id}/export` requires
+  authentication, returns an attachment with `nosniff`, and supports only SARIF/Markdown/JSON
+  generated from stored findings; access is audited (`findings.exported`). Export content is
+  derived from the same auto-escaped/markdown-safe fields as reports; Markdown code spans are used
+  for asset/CWE values. JSON/SARIF contain no evidence excerpts or secrets.
+- **OpenAPI/Markdown/YAML inputs**: skill files are bundled and read-only; OpenAPI import bounds
+  (2 MB, 500 endpoints) apply as in M4.
+
 ## Authorization requirement
 
 Every engagement must reference an authorization record (`authorization_ref`), the authorizing
@@ -202,7 +223,8 @@ Every security-relevant event (setup, login success/failure, logout, engagement 
 policy checks, run created/started/finished/cancel-requested, manual evidence creation, manual
 finding creation/merge, evidence attachment, finding triage/verification, report generation,
 LLM profile changes, agent run creation/cancel requests, approval decisions and agent run
-start/finish) is appended to a hash-chained audit log. Automatic findings additionally keep a per-finding
+start/finish, memory notes, notification channels, exports) is appended to a hash-chained audit
+log. Automatic findings additionally keep a per-finding
 append-only history (`finding_events`) with actor and note. Each entry stores the previous entry hash
 and its own SHA-256 over canonical JSON. Editing, deleting or reordering rows breaks the chain and
 `/api/v1/audit/verify` (and the console’s Audit page) reports the first invalid entry. The audit

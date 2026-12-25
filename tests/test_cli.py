@@ -1071,3 +1071,64 @@ def test_coverage_and_oast_cli(cli_env: Path) -> None:
         events = [event.event for event in session.scalars(select(AuditLog)).all()]
     engine.dispose()
     assert "coverage.spec_imported" in events and "oast_token.created" in events
+
+
+def test_report_export_cli(cli_env: Path) -> None:
+    from sqlalchemy import select
+
+    from atrei.config import get_settings
+    from atrei.db.models import AuditLog
+    from atrei.db.session import create_db_engine, make_session_factory
+    from atrei.services.evidence import store_evidence
+    from atrei.services.findings import create_or_update_finding
+
+    engagement_id = _seed_engagement(cli_env)
+    get_settings.cache_clear()
+    settings = get_settings()
+    factory = make_session_factory(create_db_engine(f"sqlite:///{cli_env / 'atrei.db'}"))
+    with factory() as session:
+        evidence = store_evidence(
+            session,
+            evidence_dir=settings.evidence_dir,
+            engagement_id=engagement_id,
+            kind="http_exchange",
+            title="Capture",
+            content="HTTP/1.1 200 OK\r\n\r\nok",
+        )
+        create_or_update_finding(
+            session,
+            engagement_id=engagement_id,
+            title="Missing header",
+            severity="medium",
+            category="headers",
+            asset="http://example.com",
+            cwe_id=693,
+            proof_requirement="http_exchange",
+            evidence=[(evidence, "proof")],
+        )
+
+    md_path = cli_env.parent / "export.md"
+    markdown = invoke(
+        "report", "export", engagement_id, "--format", "markdown", "--output", str(md_path)
+    )
+    assert markdown.exit_code == 0, markdown.output
+    text = md_path.read_text(encoding="utf-8")
+    assert "# ATREI findings export" in text and "Missing header" in text and "CWE-693" in text
+
+    sarif = invoke("report", "export", engagement_id, "--format", "sarif")
+    assert sarif.exit_code == 0, sarif.output
+    payload = json.loads(sarif.output)
+    assert payload["version"] == "2.1.0"
+    assert payload["runs"][0]["results"][0]["ruleId"] == "CWE-693"
+    assert payload["runs"][0]["results"][0]["properties"]["verified"] is True
+
+    exported_json = invoke("report", "export", engagement_id, "--format", "json")
+    assert exported_json.exit_code == 0
+    assert json.loads(exported_json.output)["schema"] == "atrei.export.v1"
+
+    assert invoke("report", "export", engagement_id, "--format", "pdf").exit_code == 2
+    assert invoke("report", "export", "missing", "--format", "sarif").exit_code == 1
+
+    with factory() as session:
+        events = [event.event for event in session.scalars(select(AuditLog)).all()]
+    assert "findings.exported" in events

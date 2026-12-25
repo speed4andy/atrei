@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from atrei.db.models import AgentRun, Engagement, LLMProfile, new_uuid, utcnow
+from atrei.skills import SkillError, validate_skill_names
 
 AGENT_STATUSES: tuple[str, ...] = (
     "queued",
@@ -140,6 +141,7 @@ def create_agent_run(
     planner_profile: str | None = None,
     worker_profile: str | None = None,
     reporter_profile: str | None = None,
+    skills: list[str] | None = None,
     budget: dict[str, Any] | None = None,
     created_by: str = "",
 ) -> AgentRun:
@@ -156,6 +158,10 @@ def create_agent_run(
         raise AgentValidationError("goal must not be empty")
     if len(clean_goal) > 2000:
         raise AgentValidationError("goal is too long (maximum 2000 characters)")
+    try:
+        selected_skills = validate_skill_names(skills or [])
+    except SkillError as exc:
+        raise AgentValidationError(str(exc)) from exc
     merged_budget = merge_budget(budget)
     enabled = _enabled_profiles(db)
     if not enabled:
@@ -185,6 +191,7 @@ def create_agent_run(
         planner_profile=planner,
         worker_profile=worker,
         reporter_profile=reporter,
+        skills=selected_skills,
         budget=merged_budget,
         usage=empty_usage(),
         cancel_requested=False,

@@ -669,6 +669,7 @@ class AgentRunCreate(BaseModel):
     planner_profile: str | None = Field(default=None, max_length=64)
     worker_profile: str | None = Field(default=None, max_length=64)
     reporter_profile: str | None = Field(default=None, max_length=64)
+    skills: list[str] = Field(default_factory=list, max_length=5)
     budget: AgentBudgetIn = Field(default_factory=AgentBudgetIn)
 
 
@@ -752,6 +753,7 @@ class AgentRunOut(BaseModel):
     planner_profile: str | None = None
     worker_profile: str | None = None
     reporter_profile: str | None = None
+    skills: list[str] = Field(default_factory=list)
     budget: dict[str, Any] = Field(default_factory=dict)
     usage: dict[str, Any] = Field(default_factory=dict)
     plan: dict[str, Any] | None = None
@@ -863,3 +865,81 @@ class OastTokenList(BaseModel):
 
 class OastCallbackAck(BaseModel):
     status: str = "ok"
+
+
+# --------------------------------------------------------------------------- M5 workspace
+
+
+class SkillOut(BaseModel):
+    name: str
+    title: str
+    description: str = ""
+
+
+class SkillList(BaseModel):
+    items: list[SkillOut]
+    total: int
+
+
+class MemoryCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=4000)
+    pinned: bool = False
+
+
+class MemoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    engagement_id: str
+    title: str
+    content: str
+    pinned: bool = False
+    created_by: str = ""
+    created_at: datetime
+    updated_at: datetime
+
+    @field_serializer("created_at", "updated_at")
+    def _serialize_stamps(self, value: datetime) -> str:
+        return _iso_utc(value) or ""
+
+
+class MemoryList(BaseModel):
+    items: list[MemoryOut]
+    total: int
+
+
+class NotificationChannelCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    url: str = Field(min_length=8, max_length=1024)
+    events: list[str] | None = None
+    enabled: bool = True
+
+
+class NotificationChannelUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    url: str | None = Field(default=None, min_length=8, max_length=1024)
+    events: list[str] | None = None
+    enabled: bool | None = None
+
+
+class NotificationChannelOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    url: str
+    events: list[str] = Field(default_factory=list)
+    enabled: bool = True
+    created_by: str = ""
+    created_at: datetime
+    updated_at: datetime
+
+    @field_serializer("created_at", "updated_at")
+    def _serialize_stamps(self, value: datetime) -> str:
+        return _iso_utc(value) or ""
+
+
+class NotificationChannelList(BaseModel):
+    items: list[NotificationChannelOut]
+    total: int

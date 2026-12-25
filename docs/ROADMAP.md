@@ -194,13 +194,31 @@ findings in a scoped way.
 **Deferred beyond 1.0:** safe read-only `sqlmap` detection modes and TLS certificate inspection
 (not required for the read-only/safe-active baseline); browser-imported session capture.
 
-## M5 — Ecosystem and experience
+## M5 — Skills pack, memory, notifications, exports (done)
 
-- Read-only MCP integrations (issue trackers, asset inventories) with explicit configuration.
-- Versioned skills pack (methodology guides loaded into agent context), memory of engagement
-  facts with operator review and redaction.
-- Notifications (webhook/chat) with safe payloads, exports (JSON/Markdown/SARIF where sensible),
-  full operator documentation in English and Czech.
+- [x] Versioned skills pack (`src/atrei/skills/*.md`: `web-recon`, `api-review`; read-only Markdown
+      with front matter, shipped in the wheel); `GET /api/v1/skills`; up to 5 skills selectable per
+      agent run (`agent_runs.skills`), rendered into the planner prompt as methodology hints that
+      never override catalog/policy/approvals/budgets.
+- [x] Engagement memory (`engagement_memories`): operator notes (title/content/pinned, ≤ 200 per
+      engagement) via API (`GET/POST /engagements/{id}/memories`, `DELETE /memories/{id}`), audited
+      and CSRF-protected; pinned/recent notes injected into planner prompts as data (not
+      permissions), never into reporter prompts.
+- [x] Webhook notifications (`notification_channels`): channels (http/https URL without
+      credentials, event subscription `approval.requested`/`agent_run.finished`, enabled) via API;
+      `send_notifications` posts a fixed safe envelope (no prompts/tool output/secrets), 5 s
+      timeout, best effort; emitted by the agent runtime when pausing for approval and on
+      finalization; channel writes audited.
+- [x] Exports: `GET /api/v1/engagements/{id}/export?format=sarif|markdown|json` and
+      `atrei report export` — SARIF 2.1.0 (rules by CWE/category, severity levels, locations,
+      fingerprints, properties), Markdown (summary tables + per-finding sections with evidence
+      metadata), JSON (`atrei.export.v1` with evidence and history); audited `findings.exported`.
+- [x] DB migration `0006_m5_workspace`; tests for skills/memory/notifications/exports services,
+      agent prompt injection of skills+memory and notification emission, API, CLI; ADR 0008 and
+      docs.
+- [ ] Read-only MCP integrations: intentionally not shipped in 1.0 (API/CLI, exports and webhooks
+      cover integration needs without adding an external protocol client to the trust boundary).
+- [ ] Editing UI for memory/notifications: API/CLI only in 1.0.
 
 ## M6 — Hardening, security self-test, 1.0
 

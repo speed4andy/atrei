@@ -35,8 +35,8 @@ it in the code:
 | M2 | Evidence store, findings, verification, reports | ✅ |
 | M3 | Agent runtime (planner/workers), LLM profiles, budgets, approvals | ✅ |
 | M4 | Web/API coverage ledger, OAST correlation, retest workflow | ✅ |
-| M5 | Skills pack, memory, notifications, exports, docs | 🚧 next |
-| M6 | Hardening, security self-test, signed release 1.0 | ⏳ |
+| M5 | Skills pack, memory, notifications, exports, docs | ✅ |
+| M6 | Hardening, security self-test, release 1.0 | 🚧 next |
 | M7 | GitHub publication, full README, release assets | ⏳ |
 
 Details: [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/PROGRESS.md](docs/PROGRESS.md)
@@ -115,6 +115,9 @@ atrei coverage import <engagement-id> --file openapi.yaml
 atrei coverage show <engagement-id> [--gaps] [--json]
 atrei oast create <engagement-id> --description "Blind SSRF probe" --ttl-hours 24
 atrei oast list <engagement-id>
+
+atrei report export <engagement-id> --format sarif --output atrei.sarif
+atrei report export <engagement-id> --format markdown
 ```
 
 `atrei policy check` exits `0` for ALLOW, `2` for ASK (and usage errors), `1` for DENY. Add
@@ -289,6 +292,30 @@ See [ADR 0006](docs/adr/0006-agent-runtime-goals-plan-policy-approvals.md) for t
 and trade-offs. The mock provider makes the loop runnable offline; in the Docker E2E suite it
 plans a `curl` probe and a safe `nmap` step against the local lab, waits for operator approval
 when active checks are not allowed by the engagement, and produces verified findings.
+
+## Skills, memory, notifications and exports (M5)
+
+- **Skills pack** — versioned methodology notes shipped with ATREI (`GET /api/v1/skills`:
+  `web-recon`, `api-review`). Select up to five skills when starting an agent run
+  (`"skills": ["web-recon"]`); they are rendered into the planner prompt as hints, never as
+  permissions.
+- **Engagement memory** — operator notes per engagement
+  (`GET/POST /api/v1/engagements/{id}/memories`, `DELETE /api/v1/memories/{id}`; title, content,
+  `pinned`). Pinned/recent notes are included in planner prompts as data, never in reporter
+  prompts; writes are audited.
+- **Webhook notifications** — configure channels with `POST /api/v1/notifications/channels`
+  (`name`, http/https `url` without credentials, `events` from `approval.requested` /
+  `agent_run.finished`, `enabled`). When an agent run pauses for approval or finishes, ATREI POSTs
+  a fixed safe envelope `{source, event, ts, data}` (identifiers, statuses and counters only — no
+  prompts, tool output or secrets) with a 5 s timeout and best-effort delivery.
+- **Exports** — `GET /api/v1/engagements/{id}/export?format=sarif|markdown|json` or
+  `atrei report export <engagement-id> --format sarif --output atrei.sarif`: SARIF 2.1.0 for
+  CI/code scanning (CWE rules, severity levels, asset locations, fingerprints, verification
+  properties), Markdown summary with per-finding sections and evidence metadata, and structured
+  `atrei.export.v1` JSON. Exports are generated on demand and audited.
+
+See [ADR 0008](docs/adr/0008-skills-memory-notifications-exports.md). Read-only MCP integrations
+are intentionally not part of 1.0; the API/CLI, exports and webhooks cover integration needs.
 
 ### Docker end-to-end tests
 

@@ -27,6 +27,7 @@ from atrei.api.routes import (
     policy,
     runs,
     system,
+    workspace,
 )
 from atrei.audit import AuditService
 from atrei.config import Settings, get_settings
@@ -238,6 +239,8 @@ def create_app(
         agents.agent_router,
         agents.approvals_router,
         coverage.coverage_router,
+        workspace.skills_router,
+        workspace.workspace_router,
     ):
         app.include_router(router, prefix=API_PREFIX)
 

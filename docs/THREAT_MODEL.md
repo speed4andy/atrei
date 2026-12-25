@@ -53,15 +53,39 @@ and M6 adds signed release artifacts). Tenant isolation does not exist: ATREI is
 - Engagements must be `active` and within their authorization window; all checks are audited.
 - Shell targets are classified conservatively and targets must be explicit; no target means deny.
 
-### Sandbox and network (M1)
+### Sandbox and network (M1, implemented)
 
-- Workers run in per-task containers: non-root, read-only root filesystem, dropped capabilities,
-  no-new-privileges, memory/CPU/PID limits, temporary writable scratch only.
-- Worker containers have **no direct external route**; all egress goes through the egress gateway,
-  which re-applies scope/port/DNS-pinning/metadata-IP blocking and logs every request.
-- DNS pinning prevents rebinding between resolution and connection; private/metadata IPs are
-  blocked after resolution.
-- Scanner outputs and HTTP bodies are treated as untrusted data, never as shell input.
+- Workers run in per-task containers: non-root (`10001:10001`), read-only root filesystem, dropped
+  capabilities (`--cap-drop ALL`), `no-new-privileges`, memory/CPU/PID limits, temporary `noexec`
+  scratch only, one JSON task on stdin, no shell, fixed argv built by the runner from validated
+  targets.
+- Each run has its own `--internal` Docker network. Worker containers have **no direct external
+  route**; the only path out is the run's egress gateway container, which is the worker's DNS
+  server and HTTP proxy and the only container attached to the `atrei-egress` bridge. The Docker
+  E2E suite probes direct TCP connections from a worker-like internal-network container (to the
+  lab IP and to `1.1.1.1:443`) and asserts they fail.
+- The gateway re-applies the whole policy in code for every DNS query, HTTP request and CONNECT
+  tunnel: engagement status/validity, domain and port scope, exclusions, DNS resolution, then
+  resolved-IP validation. Loopback (`127.0.0.0/8`, `::1/128`), metadata/link-local and other
+  always-blocked ranges are denied even when listed in `in_scope_ips`; private resolved IPs are
+  allowed only when explicitly covered by an in-scope IP range; cloud metadata hostnames are
+  always blocked. Passive recon sources are an explicit, public-IP-only exception on ports 80/443.
+- DNS pinning: the proxy resolves once, validates the addresses, picks a validated IP and opens
+  the upstream connection to that exact IP, so a second DNS answer cannot redirect the connection.
+  The resolver itself returns `NXDOMAIN` for out-of-scope names and never returns blocked
+  addresses.
+- Gateway egress is read-only: only `GET`/`HEAD`/`OPTIONS` without request bodies (HTTP) and
+  `CONNECT` tunnels (HTTPS/scanner TCP) with byte and idle caps. Redirect hops are separate
+  requests and are validated individually, so a 302 to metadata, loopback or an out-of-scope host
+  is blocked (`403`, `blocked_by_atrei_gateway`) and never reaches the destination. The E2E suite
+  verifies the lab never receives `/secret` requests through redirect traps.
+- Rate limits: a shared token bucket enforces the engagement `rate_limit_rps` for proxy and DNS
+  traffic; burst attempts receive `429`/`REFUSED`.
+- Every gateway decision is logged to an append-only JSONL file and imported into the run's
+  `egress_decisions` (surfaced in API/console). A run cancelled or interrupted by a restart is
+  finalized deterministically; orphaned labelled containers and per-run networks are removed.
+- Scanner outputs and HTTP bodies are treated as untrusted data, never as shell input or commands.
+  The gateway config is mounted read-only; the worker never sees host paths or credentials.
 
 ### Agent runtime (M3)
 
@@ -104,9 +128,16 @@ and M6 adds signed release artifacts). Tenant isolation does not exist: ATREI is
 
 ## Known limitations / assumptions
 
-- M0 has no sandboxed execution yet: it only provides policy decisions, engagement management,
-  audit and the local console. Do not run ATREI scans before M1 controls exist; the scanner
-  runtime is introduced together with the sandbox and egress gateway.
+- The gateway's egress decisions are imported into the database when a run finishes (or on
+  restart recovery), so the API shows them only once the run is terminal.
+- Docker is a hard dependency for runs. The Docker daemon is privileged; anyone who can access it
+  has root-equivalent control of the machine. ATREI refuses to start runs when the images or
+  daemon are missing (`503` with an actionable message) and never pulls images automatically.
+- `subfinder` is passive but still network-based; without `ATREI_PASSIVE_SOURCE_HOSTS` it has no
+  permitted egress and returns no results.
+- `nmap` executes through `proxychains-ng` so its `connect()` calls go through the gateway's
+  `CONNECT` proxy; only TCP connect scanning of the engagement's allowed ports is exposed (no
+  SYN/UDP scans, scripts, OS detection or version probes).
 - The audit append lock is per-process; running multiple server workers against the same
   database requires moving the lock to the database (planned hardening before production scale).
 - Local admin account compromise equals full control of ATREI; keep the data directory private
@@ -117,8 +148,9 @@ and M6 adds signed release artifacts). Tenant isolation does not exist: ATREI is
 ## Verification plan (M6)
 
 - Policy fuzz/property tests for scope bypass, normalization and metadata blocking.
-- Container tests proving a worker cannot establish direct external connections and that
-  gateway-denied requests never reach the target.
+- Container tests (already in `tests/e2e/` for M1) proving a worker cannot establish direct
+  external connections and that gateway-denied redirects never reach the target; extended in M6
+  with more adversarial network cases.
 - Prompt-injection regression tests with a malicious mock site and malicious mock LLM.
 - Audit/evidence tamper tests and report escaping tests.
 - Dependency, secret and container image scanning in CI; reproducible release builds.

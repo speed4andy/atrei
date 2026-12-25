@@ -8,6 +8,7 @@ import {
   Pause,
   Play,
   Plus,
+  Radar,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -148,7 +149,11 @@ function ScopeChips({ engagement }: { engagement: Engagement }) {
   );
 }
 
-export function EngagementsPage() {
+export function EngagementsPage({
+  onStartRecon,
+}: {
+  onStartRecon?: (engagementId: string) => void;
+}) {
   const { t } = useTranslation();
   const { language } = useLanguage();
   const { notify } = useToast();
@@ -342,6 +347,17 @@ export function EngagementsPage() {
                     </span>
                   </div>
                   <div className="engagement-actions">
+                    {engagement.status === "active" && onStartRecon && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={busy}
+                        onClick={() => onStartRecon(engagement.id)}
+                      >
+                        <Radar size={14} aria-hidden="true" />
+                        {t("engagements.actions.recon")}
+                      </button>
+                    )}
                     {actionsFor(engagement.status).map((action) => {
                       const Icon = action.icon;
                       return (

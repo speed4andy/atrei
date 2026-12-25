@@ -16,13 +16,14 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from atrei import __version__
 from atrei.api.deps import CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE
-from atrei.api.routes import audit, auth, engagements, policy, system
+from atrei.api.routes import audit, auth, engagements, policy, runs, system
 from atrei.audit import AuditService
 from atrei.config import Settings, get_settings
 from atrei.db.migrate import run_migrations
 from atrei.db.models import User
 from atrei.db.session import create_db_engine, make_session_factory
 from atrei.policy.engine import PolicyEngine
+from atrei.runtime import RunManager
 from atrei.security import LoginThrottle, hash_token
 from atrei.setup_token import (
     clear_setup_token,
@@ -175,6 +176,11 @@ def create_app(
     )
     app.state.setup_lock = threading.Lock()
     app.state.policy_engine = PolicyEngine()
+    run_manager = RunManager(
+        resolved, session_factory, audit_service, policy_engine=app.state.policy_engine
+    )
+    run_manager.recover_stale()
+    app.state.runs = run_manager
 
     with session_factory() as session:
         initialized = bool(session.scalar(select(func.count()).select_from(User)))
@@ -191,7 +197,15 @@ def create_app(
 
     app.add_middleware(SecurityMiddleware)
 
-    for router in (system.router, auth.router, engagements.router, policy.router, audit.router):
+    for router in (
+        system.router,
+        auth.router,
+        engagements.router,
+        policy.router,
+        audit.router,
+        runs.tools_router,
+        runs.router,
+    ):
         app.include_router(router, prefix=API_PREFIX)
 
     web_dir = resolved.find_web_dir()

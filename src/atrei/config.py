@@ -30,6 +30,14 @@ class Settings(BaseSettings):
     session_ttl_hours: int = Field(default=24 * 7, ge=1, le=24 * 90)
     login_max_failures: int = Field(default=5, ge=1, le=100)
     login_lockout_seconds: int = Field(default=300, ge=10, le=86400)
+    worker_image: str = "atrei-worker:local"
+    gateway_image: str = "atrei-gateway:local"
+    docker_bin: str = "docker"
+    egress_network: str = "atrei-egress"
+    # Comma-separated public passive-recon data services (e.g. "crt.sh") that subfinder may
+    # reach. Empty by default: all egress must be inside the engagement scope.
+    passive_source_hosts: str = ""
+    run_max_tasks: int = Field(default=25, ge=1, le=200)
 
     @property
     def resolved_database_url(self) -> str:
@@ -50,10 +58,24 @@ class Settings(BaseSettings):
     def is_sqlite(self) -> bool:
         return self.resolved_database_url.startswith("sqlite")
 
+    @property
+    def runs_dir(self) -> Path:
+        return self.data_dir / "runs"
+
+    @property
+    def parsed_passive_source_hosts(self) -> list[str]:
+        hosts: list[str] = []
+        for raw in self.passive_source_hosts.split(","):
+            host = raw.strip().lower().rstrip(".")
+            if host and host not in hosts:
+                hosts.append(host)
+        return hosts
+
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         (self.data_dir / "evidence").mkdir(parents=True, exist_ok=True, mode=0o700)
         (self.data_dir / "logs").mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.runs_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def find_web_dir(self) -> Path | None:
         """Locate the built web console (``index.html``).

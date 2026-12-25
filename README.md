@@ -31,8 +31,8 @@ it in the code:
 | Milestone | Scope | Status |
 | --- | --- | --- |
 | M0 | Foundation, policy engine, local auth, API/CLI/UI skeleton, CI | ✅ |
-| M1 | Engagements, scope, sandbox, egress gateway, baseline recon | 🚧 next |
-| M2 | Evidence store, findings, verification, reports | ⏳ |
+| M1 | Sandbox runtime, egress gateway, baseline recon | ✅ |
+| M2 | Evidence store, findings, verification, reports | 🚧 next |
 | M3 | Agent runtime (planner/workers), LLM profiles, budgets, approvals | ⏳ |
 | M4 | Web/API test coverage, OAST, session capture, coverage ledger | ⏳ |
 | M5 | MCP, skills pack, memory, notifications, exports, docs | ⏳ |
@@ -43,13 +43,15 @@ Details: [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/PROGRESS.md](docs/PROGRESS.
 
 ## Quick start (development)
 
-Requirements: Python 3.12+ with [uv](https://docs.astral.sh/uv/), Node.js 20+, Docker (for
-sandboxed scans, M1+).
+Requirements: Python 3.12+ with [uv](https://docs.astral.sh/uv/), Node.js 20+, and a running
+Docker daemon (Docker Desktop, Colima, …) for sandboxed scans.
 
 ```bash
 git clone <repo> && cd atrei
 uv sync --dev
 (cd web && npm install && npm run build)
+uv run atrei runtime build      # build atrei-worker:local and atrei-gateway:local
+uv run atrei runtime status     # Docker + images + egress network check
 uv run atrei doctor
 uv run atrei serve
 ```
@@ -79,11 +81,74 @@ atrei policy check --tool curl --class read_only_probe \
 atrei policy check --shell "rm -rf /"        # DENY, exit code 1
 atrei db upgrade
 atrei db info
+
+atrei runtime build                         # build worker + gateway images (first build takes a while)
+atrei runtime status                        # Docker daemon, images, egress network
+atrei runtime prepare                       # create the shared atrei-egress network
+atrei runs list --engagement <id>           # recent runs
+atrei runs start <engagement-id> \
+  --tool curl --tool dig --target example.com --wait
+atrei runs show <run-id> --json
+atrei runs cancel <run-id>
 ```
 
 `atrei policy check` exits `0` for ALLOW, `2` for ASK (and usage errors), `1` for DENY. Add
 `--json` for machine-readable output. Active checks need `--active-checks`, otherwise they return
 ASK.
+
+## Sandboxed recon (M1)
+
+A recon run is created for an **active** engagement (API `POST /api/v1/runs`, CLI
+`atrei runs start`, or **Recon runs** in the console). ATREI validates the requested tools and
+targets, plans one task per `(tool, target)`, evaluates every task with the policy engine, and
+executes the tasks in throw-away Docker containers.
+
+Tools in the M1 baseline pack (all read-only / safe-active, never brute-force or fuzzing):
+
+| Tool | What it does | Target | Default class |
+| --- | --- | --- | --- |
+| `curl` | GET with up to 5 redirects, captures headers + body | URL | read-only probe |
+| `dig` | A lookup through the gateway resolver | hostname | read-only probe |
+| `nmap` | TCP connect scan of the engagement's allowed ports only | IP address | active check (needs `allow_active_checks`) |
+| `httpx` | single-thread status/title/redirect fingerprint | URL | read-only probe |
+| `katana` | bounded crawl, depth 1, no raw bodies | URL | active check (needs `allow_active_checks`) |
+| `subfinder` | passive subdomain lookup (only if `ATREI_PASSIVE_SOURCE_HOSTS` is configured) | hostname | passive |
+
+Network isolation is enforced in layers, independent of the tools:
+
+- every run gets its own `--internal` Docker network; workers have no route off it,
+- the only way out is the per-run **egress gateway** container, which is the worker's DNS server
+  and HTTP proxy, and the only container attached to the shared `atrei-egress` bridge,
+- the gateway re-checks every DNS query, HTTP request and CONNECT tunnel in code: active
+  engagement and validity window, domain/port scope, exclusions, DNS resolution and resolved-IP
+  validation (metadata, link-local and loopback always blocked; private IPs only when covered by
+  an in-scope CIDR), then pins the connection to the validated IP,
+- only read-only HTTP methods (no request bodies) and byte/time-capped CONNECT tunnels are
+  forwarded; redirects are validated hop by hop,
+- a shared token bucket enforces the engagement's `rate_limit_rps`,
+- every allow/deny decision is logged and shown per run (`GET /api/v1/runs/{id}/egress`, console
+  egress table).
+
+Containers run as non-root with a read-only root filesystem, all capabilities dropped,
+`no-new-privileges`, memory/CPU/PID limits and a small `noexec` scratch tmpfs. Task stdout/stderr
+and parsed summaries are stored under `<data_dir>/runs/<run_id>/` and exposed by the API and the
+console. Runs can be cancelled at any time; interrupted runs are finalized and cleaned up at the
+next start.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md) and
+[ADR 0004](docs/adr/0004-sandbox-egress-gateway.md) for details.
+
+### Docker end-to-end tests
+
+```bash
+uv run atrei runtime build
+ATREI_E2E_DOCKER=1 uv run pytest tests/e2e -o addopts="" -q
+```
+
+They start a local lab container (`atrei-e2e-lab-*`) on `atrei-egress`, run curl/httpx/katana/dig/
+nmap against it, prove that redirects to metadata, loopback and out-of-scope hosts are blocked
+before reaching the destination, that a running run can be cancelled, and that a container on the
+run's internal network has no direct route to the lab or the internet.
 
 ## Safety boundaries (non-negotiable)
 

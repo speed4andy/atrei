@@ -21,6 +21,7 @@ web/coverage/
 
 # Local data
 .atrei/
+.atrei-e2e-*/
 .env
 *.log
 

@@ -1,0 +1,15 @@
+# Keep Docker build contexts small and free of local state/secrets.
+.git
+.github
+.venv
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.env
+web
+tests
+docs
+data
+*.db
+**/__pycache__
+**/*.pyc

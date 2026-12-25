@@ -2,28 +2,46 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 import uvicorn
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
 
 from atrei import __version__
 from atrei.api.app import create_app, is_loopback_host
+from atrei.audit import AuditService
 from atrei.config import Settings, get_settings
 from atrei.db.migrate import run_migrations
-from atrei.db.models import User
+from atrei.db.models import Run, User
 from atrei.db.session import create_db_engine, make_session_factory
 from atrei.policy.classify import classify_shell
 from atrei.policy.engine import PolicyEngine
 from atrei.policy.models import Action, ActionClass, PolicyContext, ScopeSpec, Verdict
 from atrei.policy.scope import ScopeMatcher
+from atrei.runtime import (
+    DockerError,
+    RunManager,
+    build_images,
+    ensure_egress_network,
+    remove_containers_for_run,
+    runtime_status,
+)
+from atrei.services.runs import (
+    RUN_STATUSES,
+    TERMINAL_RUN_STATUSES,
+    RunConflict,
+    RunNotFound,
+    create_run,
+)
 
 app = typer.Typer(
     name="atrei",
@@ -37,8 +55,12 @@ app = typer.Typer(
 )
 policy_app = typer.Typer(help="Evaluate proposed actions against the deterministic policy engine.")
 db_app = typer.Typer(help="Database migrations and diagnostics.")
+runtime_app = typer.Typer(help="Sandbox runtime images, networks and health.")
+runs_app = typer.Typer(help="Scoped recon runs executed in sandboxed workers.")
 app.add_typer(policy_app, name="policy")
 app.add_typer(db_app, name="db")
+app.add_typer(runtime_app, name="runtime")
+app.add_typer(runs_app, name="runs")
 
 
 def _version_callback(value: bool) -> None:
@@ -319,6 +341,303 @@ def db_info() -> None:
             indent=2,
         )
     )
+
+
+# --------------------------------------------------------------------------- runtime / runs
+
+
+def _runs_context() -> tuple[Settings, sessionmaker[Session], RunManager]:
+    settings = get_settings()
+    settings.ensure_dirs()
+    run_migrations(settings.resolved_database_url)
+    engine = create_db_engine(settings.resolved_database_url)
+    session_factory = make_session_factory(engine)
+    audit = AuditService(session_factory)
+    manager = RunManager(settings, session_factory, audit, policy_engine=PolicyEngine())
+    return settings, session_factory, manager
+
+
+def _run_dict(run: Run, *, include_tasks: bool = False) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "id": run.id,
+        "engagement_id": run.engagement_id,
+        "kind": run.kind,
+        "status": run.status,
+        "tools": list(run.tools or []),
+        "targets": list(run.targets or []),
+        "cancel_requested": run.cancel_requested,
+        "summary": dict(run.summary or {}),
+        "error": run.error,
+        "created_by": run.created_by,
+        "created_at": run.created_at.isoformat() if run.created_at else None,
+        "started_at": run.started_at.isoformat() if run.started_at else None,
+        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+    }
+    if include_tasks:
+        payload["tasks"] = [
+            {
+                "id": task.id,
+                "position": task.position,
+                "tool": task.tool,
+                "target": task.target,
+                "action_class": task.action_class,
+                "status": task.status,
+                "exit_code": task.exit_code,
+                "timed_out": task.timed_out,
+                "error": task.error,
+                "summary": dict(task.summary or {}),
+            }
+            for task in run.tasks
+        ]
+    return payload
+
+
+@runtime_app.command("status")
+def runtime_status_cmd(
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """Check Docker, runtime images and the egress network."""
+    settings = get_settings()
+    status = runtime_status(settings)
+    if emit_json:
+        typer.echo(json.dumps(status.as_dict(), indent=2))
+        if not status.ready:
+            raise typer.Exit(code=1)
+        return
+    typer.secho(f"ATREI runtime status ({settings.data_dir})", bold=True)
+    if status.docker_available:
+        typer.secho(f"[OK  ] Docker daemon reachable (server {status.docker_detail})", fg="green")
+    else:
+        typer.secho(f"[FAIL] {status.docker_detail}", fg="red")
+    for label, image, present in (
+        ("worker image ", status.worker_image, status.worker_present),
+        ("gateway image", status.gateway_image, status.gateway_present),
+    ):
+        if present:
+            typer.secho(f"[OK  ] {label}: {image}", fg="green")
+        else:
+            typer.secho(f"[MISS] {label}: {image}", fg="yellow")
+    if status.egress_network_present:
+        typer.secho(f"[OK  ] egress network: {status.egress_network}", fg="green")
+    else:
+        typer.secho(
+            f"[INFO] egress network '{status.egress_network}' not created yet "
+            "(automatic on first run)",
+            fg="yellow",
+        )
+    for note in status.notes:
+        typer.echo(f"       {note}")
+    if not status.ready:
+        raise typer.Exit(code=1)
+
+
+@runtime_app.command("build")
+def runtime_build(
+    worker_only: Annotated[
+        bool, typer.Option("--worker-only", help="Build only the worker.")
+    ] = False,
+    gateway_only: Annotated[
+        bool, typer.Option("--gateway-only", help="Build only the gateway.")
+    ] = False,
+) -> None:
+    """Build the sandbox worker and egress gateway images (docker build)."""
+    if worker_only and gateway_only:
+        typer.secho("Choose at most one of --worker-only / --gateway-only.", fg="red", err=True)
+        raise typer.Exit(code=2)
+    settings = get_settings()
+    typer.echo("Building ATREI runtime images (the first build can take a few minutes)…")
+    try:
+        results = build_images(settings, worker=not gateway_only, gateway=not worker_only)
+    except DockerError as exc:
+        typer.secho(f"Build failed: {exc}", fg="red", err=True)
+        raise typer.Exit(code=1) from exc
+    for image, state in results.items():
+        typer.secho(f"[OK  ] {image} {state}", fg="green")
+    typer.echo("Next: check with `atrei runtime status`.")
+
+
+@runtime_app.command("prepare")
+def runtime_prepare() -> None:
+    """Create the shared egress network if it does not exist."""
+    settings = get_settings()
+    try:
+        name = ensure_egress_network(settings)
+    except DockerError as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.secho(f"[OK  ] egress network ready: {name}", fg="green")
+
+
+@runs_app.command("list")
+def runs_list(
+    engagement_id: Annotated[
+        str | None, typer.Option("--engagement", "-e", help="Filter by engagement id.")
+    ] = None,
+    status_filter: Annotated[
+        str | None, typer.Option("--status", help="Filter by run status.")
+    ] = None,
+    limit: Annotated[int, typer.Option("--limit", "-n", min=1, max=200)] = 20,
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """List recent runs."""
+    if status_filter is not None and status_filter not in RUN_STATUSES:
+        typer.secho(
+            f"Unknown status '{status_filter}' (choose from: {', '.join(RUN_STATUSES)}).",
+            fg="red",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    _settings, session_factory, _manager = _runs_context()
+    with session_factory() as session:
+        query = select(Run).order_by(Run.created_at.desc(), Run.id.desc()).limit(limit)
+        if engagement_id:
+            query = query.where(Run.engagement_id == engagement_id)
+        if status_filter:
+            query = query.where(Run.status == status_filter)
+        items = [_run_dict(run) for run in session.scalars(query).all()]
+    if emit_json:
+        typer.echo(json.dumps(items, indent=2))
+        return
+    if not items:
+        typer.echo("No runs found.")
+        return
+    for item in items:
+        counts = item["summary"]
+        tasks = f"{counts.get('tasks_done', 0)}/{counts.get('tasks_total', '?')} tasks done"
+        typer.echo(
+            f"{item['id']}  {item['status']:<9}  {item['engagement_id'][:8]}  "
+            f"{tasks}  tools={','.join(item['tools'])}  targets={','.join(item['targets'])[:60]}"
+        )
+
+
+@runs_app.command("show")
+def runs_show(
+    run_id: Annotated[str, typer.Argument(help="Run id.")],
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """Show one run with its tasks and summary."""
+    _settings, session_factory, _manager = _runs_context()
+    with session_factory() as session:
+        run = session.get(Run, run_id)
+        if run is None:
+            typer.secho(f"Run '{run_id}' not found.", fg="red", err=True)
+            raise typer.Exit(code=1)
+        payload = _run_dict(run, include_tasks=True)
+    if emit_json:
+        typer.echo(json.dumps(payload, indent=2))
+        return
+    typer.secho(f"Run {payload['id']}  [{payload['status']}]", bold=True)
+    typer.echo(f"  engagement : {payload['engagement_id']}")
+    typer.echo(f"  tools      : {', '.join(payload['tools'])}")
+    typer.echo(f"  targets    : {', '.join(payload['targets'])}")
+    if payload["error"]:
+        typer.secho(f"  error      : {payload['error']}", fg="red")
+    summary = payload["summary"]
+    if summary:
+        typer.echo(
+            "  summary    : " + ", ".join(f"{key}={value}" for key, value in summary.items())
+        )
+    for task in payload["tasks"]:
+        line = f"  [{task['position']:>2}] {task['status']:<8} {task['tool']:<9} {task['target']}"
+        if task["exit_code"] is not None:
+            line += f"  (exit {task['exit_code']})"
+        typer.echo(line)
+        if task["error"]:
+            typer.secho(f"       ! {task['error']}", fg="yellow")
+
+
+@runs_app.command("start")
+def runs_start(
+    engagement_id: Annotated[str, typer.Argument(help="Active engagement id.")],
+    tool: Annotated[list[str], typer.Option("--tool", "-t", help="Tool adapter (repeatable).")],
+    target: Annotated[
+        list[str], typer.Option("--target", "-g", help="Target URL or host (repeatable).")
+    ],
+    wait: Annotated[
+        bool, typer.Option("--wait/--no-wait", help="Wait for the run to finish.")
+    ] = True,
+    emit_json: Annotated[bool, typer.Option("--json", help="Print the run as JSON.")] = False,
+) -> None:
+    """Start a scoped recon run via the sandbox runtime."""
+    settings, session_factory, manager = _runs_context()
+    preflight_error = manager.preflight()
+    if preflight_error:
+        typer.secho(preflight_error, fg="red", err=True)
+        raise typer.Exit(code=2)
+    try:
+        with session_factory() as session:
+            run = create_run(
+                session,
+                engagement_id=engagement_id,
+                tools=list(tool),
+                targets=list(target),
+                created_by="cli",
+                policy_engine=PolicyEngine(),
+                max_tasks=settings.run_max_tasks,
+            )
+            run_id = run.id
+            initial = _run_dict(run, include_tasks=True)
+    except RunNotFound as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(code=2) from exc
+    except RunConflict as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(code=2) from exc
+    except ValueError as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(code=2) from exc
+    manager.audit.record(
+        "cli",
+        "run.created",
+        subject=run_id,
+        details={
+            "engagement_id": engagement_id,
+            "tools": list(initial["tools"]),
+            "targets": list(initial["targets"]),
+            "tasks": len(initial["tasks"]),
+        },
+    )
+    manager.submit(run_id)
+    if not wait:
+        if emit_json:
+            typer.echo(json.dumps(initial, indent=2))
+        else:
+            typer.echo(f"Run {run_id} queued ({len(initial['tasks'])} tasks).")
+            typer.echo(f"Follow with: atrei runs show {run_id}")
+        return
+    manager.wait(run_id)
+    with session_factory() as session:
+        final = session.get(Run, run_id)
+        payload = _run_dict(final, include_tasks=True) if final is not None else initial
+    if emit_json:
+        typer.echo(json.dumps(payload, indent=2))
+    else:
+        typer.secho(f"Run {run_id} finished with status: {payload['status']}", bold=True)
+        if payload["error"]:
+            typer.secho(f"  error: {payload['error']}", fg="red")
+        for key, value in (payload["summary"] or {}).items():
+            typer.echo(f"  {key}: {value}")
+    if payload["status"] != "succeeded":
+        raise typer.Exit(code=1)
+
+
+@runs_app.command("cancel")
+def runs_cancel(run_id: Annotated[str, typer.Argument(help="Run id.")]) -> None:
+    """Request cancellation of a queued or running run."""
+    settings, session_factory, _manager = _runs_context()
+    with session_factory() as session:
+        run = session.get(Run, run_id)
+        if run is None:
+            typer.secho(f"Run '{run_id}' not found.", fg="red", err=True)
+            raise typer.Exit(code=1)
+        if run.status in TERMINAL_RUN_STATUSES:
+            typer.secho(f"Run {run_id} has already finished ({run.status}).", fg="yellow")
+            raise typer.Exit(code=1)
+        run.cancel_requested = True
+        session.commit()
+    with contextlib.suppress(DockerError):
+        remove_containers_for_run(settings, run_id)
+    typer.secho(f"Cancellation requested for run {run_id}.", fg="yellow")
 
 
 if __name__ == "__main__":  # pragma: no cover

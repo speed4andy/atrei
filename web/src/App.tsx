@@ -15,9 +15,10 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { EngagementsPage } from "./pages/EngagementsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PolicyPage } from "./pages/PolicyPage";
+import { RunsPage } from "./pages/RunsPage";
 import { SetupPage } from "./pages/SetupPage";
 
-const ROUTES: RouteName[] = ["dashboard", "engagements", "policy", "audit"];
+const ROUTES: RouteName[] = ["dashboard", "engagements", "runs", "policy", "audit"];
 
 function parseRoute(hash: string): RouteName {
   const cleaned = hash.replace(/^#\/?/, "").split(/[?/]/)[0] ?? "";
@@ -39,6 +40,7 @@ export function App() {
   const queryClient = useQueryClient();
   const { notify } = useToast();
   const [route, setRoute] = useState<RouteName>(() => parseRoute(window.location.hash));
+  const [runsEngagementId, setRunsEngagementId] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
 
   const auth = useQuery({
@@ -68,7 +70,10 @@ export function App() {
     return () => window.removeEventListener("atrei:unauthorized", onUnauthorized);
   }, [queryClient]);
 
-  const go = useCallback((next: RouteName) => {
+  const go = useCallback((next: RouteName, engagementId?: string) => {
+    if (next === "runs") {
+      setRunsEngagementId(engagementId ?? null);
+    }
     setRoute(next);
     navigate(next);
   }, []);
@@ -158,7 +163,10 @@ export function App() {
       onLogout={() => void handleLogout()}
     >
       {route === "dashboard" && <DashboardPage onNavigate={go} />}
-      {route === "engagements" && <EngagementsPage />}
+      {route === "engagements" && (
+        <EngagementsPage onStartRecon={(engagementId) => go("runs", engagementId)} />
+      )}
+      {route === "runs" && <RunsPage initialEngagementId={runsEngagementId} />}
       {route === "policy" && <PolicyPage />}
       {route === "audit" && <AuditPage />}
       {auth.isFetching && !auth.isStale && (

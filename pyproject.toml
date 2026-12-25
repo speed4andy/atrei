@@ -30,6 +30,7 @@ dependencies = [
   "jinja2>=3.1",
   "cryptography>=43",
   "python-multipart>=0.0.9",
+  "dnspython>=2.7",
 ]
 
 [project.scripts]
@@ -89,6 +90,9 @@ ignore_errors = true
 testpaths = ["tests"]
 addopts = "-q"
 filterwarnings = ["ignore::DeprecationWarning"]
+markers = [
+  "e2e: Docker end-to-end tests (require ATREI_E2E_DOCKER=1 and built runtime images)",
+]
 
 [tool.coverage.run]
 source = ["atrei"]

@@ -11,9 +11,16 @@ import type {
   AuthStatus,
   AuthUser,
   DashboardSummary,
+  EgressDecision,
+  EgressList,
   Engagement,
   PolicyDecision,
   PolicyRulesResponse,
+  Run,
+  RunDetail,
+  RunTask,
+  TaskOutput,
+  ToolCatalog,
 } from "../lib/types";
 
 export interface ApiCall {
@@ -184,3 +191,154 @@ export const askDecisionFixture: PolicyDecision = {
   requires_approval: true,
   metadata: {},
 };
+
+
+export const toolCatalogFixture: ToolCatalog = {
+  items: [
+    {
+      name: "curl",
+      title: "HTTP probe (curl)",
+      description: "Read-only GET probe.",
+      action_class: "read_only_probe",
+      requires_url: true,
+      passive_sources: false,
+      timeout_seconds: 30,
+    },
+    {
+      name: "dig",
+      title: "DNS lookup (dig)",
+      description: "DNS lookup through the gateway resolver.",
+      action_class: "read_only_probe",
+      requires_url: false,
+      passive_sources: false,
+      timeout_seconds: 20,
+    },
+    {
+      name: "nmap",
+      title: "Safe port check (nmap)",
+      description: "TCP connect scan of allowed ports.",
+      action_class: "active_check",
+      requires_url: false,
+      passive_sources: false,
+      timeout_seconds: 75,
+    },
+  ],
+  total: 3,
+};
+
+export function runTaskFixture(overrides: Partial<RunTask> = {}): RunTask {
+  return {
+    id: "task-1",
+    position: 0,
+    tool: "curl",
+    target: "http://example.com/",
+    action_class: "read_only_probe",
+    status: "done",
+    exit_code: 0,
+    timed_out: false,
+    summary: { exit_code: 0, timed_out: false, duration_ms: 120, result: { status_code: 200 } },
+    output_path: "tasks/task-1.stdout.txt",
+    error: null,
+    created_at: "2026-01-02T10:00:00Z",
+    started_at: "2026-01-02T10:00:01Z",
+    finished_at: "2026-01-02T10:00:02Z",
+    ...overrides,
+  };
+}
+
+export function runDetailFixture(overrides: Partial<RunDetail> = {}): RunDetail {
+  return {
+    id: "run-12345678",
+    engagement_id: "eng-1",
+    kind: "recon",
+    status: "succeeded",
+    tools: ["curl"],
+    targets: ["example.com"],
+    cancel_requested: false,
+    summary: {
+      tasks_total: 1,
+      tasks_done: 1,
+      tasks_failed: 0,
+      tasks_skipped: 0,
+      egress_allowed: 1,
+      egress_denied: 1,
+      duration_ms: 1500,
+    },
+    error: null,
+    created_by: "operator",
+    created_at: "2026-01-02T10:00:00Z",
+    started_at: "2026-01-02T10:00:00Z",
+    finished_at: "2026-01-02T10:00:02Z",
+    tasks: [runTaskFixture()],
+    ...overrides,
+  };
+}
+
+export function runFixture(overrides: Partial<Run> = {}): Run {
+  const { tasks: _tasks, ...run } = runDetailFixture();
+  return { ...run, ...overrides };
+}
+
+export function egressDecisionFixture(overrides: Partial<EgressDecision> = {}): EgressDecision {
+  return {
+    id: 1,
+    run_id: "run-12345678",
+    ts: "2026-01-02T10:00:01Z",
+    kind: "http",
+    decision: "allow",
+    rule_id: "gateway.allowed",
+    reason: "Resolved addresses are permitted by the engagement scope.",
+    host: "example.com",
+    port: 80,
+    method: "GET",
+    path: "/",
+    resolved_ips: ["93.184.216.34"],
+    status_code: 200,
+    bytes_in: 80,
+    bytes_out: 512,
+    client: "172.30.0.3",
+    ...overrides,
+  };
+}
+
+export function egressListFixture(overrides: Partial<EgressList> = {}): EgressList {
+  const items = overrides.items ?? [
+    egressDecisionFixture(),
+    egressDecisionFixture({
+      id: 2,
+      ts: "2026-01-02T10:00:02Z",
+      decision: "deny",
+      rule_id: "gateway.always_blocked",
+      reason: "Resolved address is blocked: metadata range.",
+      host: "metadata.lab.test",
+      port: 80,
+      path: "/latest/meta-data/",
+      resolved_ips: ["169.254.169.254"],
+      status_code: 403,
+    }),
+  ];
+  return {
+    items,
+    total: items.length,
+    allowed: items.filter((item) => item.decision === "allow").length,
+    denied: items.filter((item) => item.decision === "deny").length,
+    ...overrides,
+  };
+}
+
+export function taskOutputFixture(overrides: Partial<TaskOutput> = {}): TaskOutput {
+  return {
+    run_id: "run-12345678",
+    task_id: "task-1",
+    tool: "curl",
+    target: "http://example.com/",
+    status: "done",
+    exit_code: 0,
+    timed_out: false,
+    summary: { exit_code: 0, timed_out: false, duration_ms: 120, result: { status_code: 200 } },
+    output_path: "tasks/task-1.stdout.txt",
+    stdout: "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<h1>Example</h1>",
+    stderr: "",
+    ...overrides,
+  };
+}

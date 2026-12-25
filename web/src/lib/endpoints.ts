@@ -5,6 +5,7 @@ import type {
   AuthResponse,
   AuthStatus,
   DashboardSummary,
+  EgressList,
   Engagement,
   EngagementCreate,
   EngagementList,
@@ -12,6 +13,11 @@ import type {
   PolicyCheckRequest,
   PolicyDecision,
   PolicyRulesResponse,
+  RunDetail,
+  RunList,
+  RunStatus,
+  TaskOutput,
+  ToolCatalog,
 } from "./types";
 
 export const authApi = {
@@ -39,6 +45,49 @@ export const policyApi = {
 export const auditApi = {
   list: (limit = 100) => api.get<AuditList>(`/audit?limit=${limit}`),
   verify: () => api.get<AuditVerification>("/audit/verify"),
+};
+
+export const toolsApi = {
+  list: () => api.get<ToolCatalog>("/tools"),
+};
+
+export interface RunListParams {
+  engagement_id?: string;
+  status?: RunStatus;
+  limit?: number;
+}
+
+export const runsApi = {
+  list: (params: RunListParams = {}) => {
+    const query = new URLSearchParams();
+    if (params.engagement_id) {
+      query.set("engagement_id", params.engagement_id);
+    }
+    if (params.status) {
+      query.set("status", params.status);
+    }
+    if (params.limit) {
+      query.set("limit", String(params.limit));
+    }
+    const suffix = query.toString();
+    return api.get<RunList>(`/runs${suffix ? `?${suffix}` : ""}`);
+  },
+  get: (id: string) => api.get<RunDetail>(`/runs/${encodeURIComponent(id)}`),
+  create: (payload: { engagement_id: string; tools: string[]; targets: string[] }) =>
+    api.post<RunDetail>("/runs", payload),
+  cancel: (id: string) => api.post<RunDetail>(`/runs/${encodeURIComponent(id)}/cancel`),
+  taskOutput: (runId: string, taskId: string) =>
+    api.get<TaskOutput>(
+      `/runs/${encodeURIComponent(runId)}/tasks/${encodeURIComponent(taskId)}/output`,
+    ),
+  egress: (runId: string, decision: "allow" | "deny" | "all" = "all", limit = 200) => {
+    const query = new URLSearchParams();
+    if (decision !== "all") {
+      query.set("decision", decision);
+    }
+    query.set("limit", String(limit));
+    return api.get<EgressList>(`/runs/${encodeURIComponent(runId)}/egress?${query.toString()}`);
+  },
 };
 
 export const systemApi = {

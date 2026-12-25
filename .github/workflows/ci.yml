@@ -34,6 +34,25 @@ jobs:
       - name: Pytest
         run: uv run pytest
 
+  e2e-docker:
+    name: Docker e2e (sandbox runtime)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --frozen --dev
+      - name: Build runtime images
+        run: |
+          docker build -f docker/worker/Dockerfile -t atrei-worker:local .
+          docker build -f docker/gateway/Dockerfile -t atrei-gateway:local .
+      - name: Run Docker end-to-end tests
+        env:
+          ATREI_E2E_DOCKER: "1"
+        run: uv run pytest tests/e2e -o addopts="" -q
+
   web:
     name: Web console
     runs-on: ubuntu-latest

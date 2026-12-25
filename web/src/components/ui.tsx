@@ -1,8 +1,10 @@
 import { useTranslation } from "react-i18next";
 
-import type { EngagementStatus } from "../lib/types";
+import type { EngagementStatus, RunStatus, TaskStatus } from "../lib/types";
 
-export function StatusBadge({ status }: { status: EngagementStatus }) {
+export type BadgeStatus = EngagementStatus | RunStatus | TaskStatus;
+
+export function StatusBadge({ status }: { status: BadgeStatus }) {
   const { t } = useTranslation();
   return (
     <span className={`status-badge status-${status}`}>

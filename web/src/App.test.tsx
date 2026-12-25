@@ -9,11 +9,17 @@ import {
   auditEntriesFixture,
   auditVerifyFixture,
   authedStatus,
+  egressListFixture,
   engagementFixture,
   mockFetch,
   policyRulesFixture,
   renderApp,
+  runDetailFixture,
+  runFixture,
+  runTaskFixture,
   summaryFixture,
+  taskOutputFixture,
+  toolCatalogFixture,
   type ApiHandler,
 } from "./test/utils";
 
@@ -545,5 +551,202 @@ describe("authenticated console", () => {
     expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
     const logout = calls.find((call) => call.path === "/api/v1/auth/logout");
     expect(logout?.method).toBe("POST");
+  });
+});
+
+describe("recon runs", () => {
+  it("starts a recon run from an engagement and shows output and egress decisions", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/engagements";
+
+    let created: ReturnType<typeof runDetailFixture> | null = null;
+    let postBody: unknown = null;
+    let deniedRequests = 0;
+    const calls = mockFetch(
+      baseHandlers({
+        "GET /api/v1/engagements": () => ({
+          body: {
+            items: [engagementFixture({ allowed_tools: ["curl", "dig"] })],
+            total: 1,
+          },
+        }),
+        "GET /api/v1/tools": () => ({ body: toolCatalogFixture }),
+        "GET /api/v1/runs": () => ({
+          body: { items: created ? [created] : [], total: created ? 1 : 0 },
+        }),
+        "POST /api/v1/runs": (call) => {
+          postBody = call.body;
+          created = runDetailFixture({ tools: ["curl", "dig"], targets: ["example.com", "api.example.com"] });
+          return { status: 201, body: created };
+        },
+        "GET /api/v1/runs/run-12345678": () => ({ body: created }),
+        "GET /api/v1/runs/run-12345678/egress": (call) => {
+          if (call.path.includes("decision=deny")) {
+            deniedRequests += 1;
+            const full = egressListFixture();
+            return {
+              body: {
+                items: full.items.filter((item) => item.decision === "deny"),
+                total: 1,
+                allowed: 1,
+                denied: 1,
+              },
+            };
+          }
+          return { body: egressListFixture() };
+        },
+        "GET /api/v1/runs/run-12345678/tasks/task-1/output": () => ({ body: taskOutputFixture() }),
+      }),
+    );
+
+    renderApp();
+    expect(await screen.findByText("Acme external")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Start recon" }));
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Recon runs" })).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/runs");
+
+    // Tools enabled in the engagement are pre-selected; other sandbox tools are disabled.
+    const curl = await screen.findByRole("checkbox", { name: /curl/ });
+    const dig = screen.getByRole("checkbox", { name: /dig/ });
+    const nmap = screen.getByRole("checkbox", { name: /nmap/ });
+    await waitFor(() => expect(curl).toBeChecked());
+    expect(dig).toBeChecked();
+    expect(nmap).not.toBeChecked();
+    expect(nmap).toBeDisabled();
+
+    await user.type(screen.getByLabelText("Targets"), "example.com\napi.example.com");
+    await user.click(screen.getByRole("button", { name: "Start run" }));
+
+    expect(await screen.findByText("Run started.")).toBeInTheDocument();
+    expect(postBody).toEqual({
+      engagement_id: "eng-1",
+      tools: ["curl", "dig"],
+      targets: ["example.com", "api.example.com"],
+    });
+
+    // Run detail: status, summary, tasks and egress table.
+    expect(await screen.findByText("run-12345678")).toBeInTheDocument();
+    expect(screen.getByText("1/1")).toBeInTheDocument();
+    expect(screen.getByText("1.5 s")).toBeInTheDocument();
+    expect(screen.getAllByText("Succeeded").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("Done")).toBeInTheDocument();
+
+    expect(await screen.findByText("gateway.allowed")).toBeInTheDocument();
+    expect(screen.getByText("gateway.always_blocked")).toBeInTheDocument();
+    expect(screen.getByText("metadata.lab.test:80/latest/meta-data/")).toBeInTheDocument();
+    expect(screen.getByText("169.254.169.254")).toBeInTheDocument();
+
+    // Filter to denied decisions only.
+    await user.click(screen.getByRole("tab", { name: /Denied/ }));
+    await waitFor(() => expect(deniedRequests).toBeGreaterThan(0));
+    await waitFor(() => expect(calls.some((call) => call.path === "/api/v1/runs/run-12345678/egress?decision=deny&limit=200")).toBe(true));
+    await waitFor(() => expect(screen.queryByText("gateway.allowed")).toBeNull());
+    expect(screen.getByText("gateway.always_blocked")).toBeInTheDocument();
+
+    // Task output with parsed result.
+    await user.click(screen.getByRole("button", { name: "Output" }));
+    const output = await screen.findByTestId("task-output");
+    expect(within(output).getByText(/HTTP\/1\.1 200 OK/)).toBeInTheDocument();
+    expect(within(output).getByText(/"status_code": 200/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Hide output" }));
+    expect(screen.queryByTestId("task-output")).toBeNull();
+  });
+
+  it("validates the run form, surfaces API errors and cancels a running run", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/runs";
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    let cancelled = false;
+    let postAttempts = 0;
+    const calls = mockFetch(
+      baseHandlers({
+        "GET /api/v1/engagements": () => ({
+          body: { items: [engagementFixture({ allowed_tools: ["curl"] })], total: 1 },
+        }),
+        "GET /api/v1/tools": () => ({ body: toolCatalogFixture }),
+        "GET /api/v1/runs": () => ({
+          body: {
+            items: [
+              runFixture({
+                status: cancelled ? "cancelled" : "running",
+                cancel_requested: cancelled,
+              }),
+            ],
+            total: 1,
+          },
+        }),
+        "GET /api/v1/runs/run-12345678": () => ({
+          body: runDetailFixture({
+            status: cancelled ? "cancelled" : "running",
+            cancel_requested: cancelled,
+            tasks: [
+              runTaskFixture({
+                status: cancelled ? "failed" : "running",
+                exit_code: null,
+                error: cancelled ? "run cancelled" : null,
+              }),
+            ],
+          }),
+        }),
+        "GET /api/v1/runs/run-12345678/egress": () => ({
+          body: egressListFixture({ items: [], total: 0, allowed: 0, denied: 0 }),
+        }),
+        "POST /api/v1/runs/run-12345678/cancel": () => {
+          cancelled = true;
+          return { body: runDetailFixture({ status: "cancelled", cancel_requested: true }) };
+        },
+        "POST /api/v1/runs": () => {
+          postAttempts += 1;
+          return { status: 503, body: { detail: "Sandbox runtime images are not built" } };
+        },
+      }),
+    );
+
+    renderApp();
+    expect(await screen.findByRole("heading", { level: 1, name: "Recon runs" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Recon runs" })).toBeInTheDocument();
+
+    // The newest run is selected; while it is active egress decisions are pending.
+    expect(await screen.findByText("run-12345678")).toBeInTheDocument();
+    expect(screen.getAllByText("Running").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText("Decisions are imported when the run finishes.")).toBeInTheDocument();
+
+    const cancelButton = screen.getByRole("button", { name: "Cancel run" });
+    expect(cancelButton).toBeEnabled();
+    await user.click(cancelButton);
+    expect(confirmSpy).toHaveBeenCalled();
+
+    expect(await screen.findByText("Run cancellation requested.")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "POST" && call.path === "/api/v1/runs/run-12345678/cancel")).toBe(true),
+    );
+    await waitFor(() => expect(screen.getAllByText("Cancelled").length).toBeGreaterThanOrEqual(2));
+    expect(screen.getByRole("button", { name: "Cancel run" })).toBeDisabled();
+
+    // Form validation: pick the engagement, then try to submit without targets / tools.
+    const engagementSelect = await screen.findByLabelText("Engagement");
+    await user.selectOptions(engagementSelect, "eng-1");
+    const curl = await screen.findByRole("checkbox", { name: /curl/ });
+    await waitFor(() => expect(curl).toBeChecked());
+    expect(screen.getByRole("checkbox", { name: /nmap/ })).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "Start run" }));
+    expect(await screen.findByText("Enter at least one target.")).toBeInTheDocument();
+    expect(postAttempts).toBe(0);
+
+    await user.type(screen.getByLabelText("Targets"), "example.com");
+    await user.click(curl);
+    await user.click(screen.getByRole("button", { name: "Start run" }));
+    expect(await screen.findByText("Select at least one tool.")).toBeInTheDocument();
+    expect(postAttempts).toBe(0);
+
+    await user.click(curl);
+    await user.click(screen.getByRole("button", { name: "Start run" }));
+    expect(await screen.findByText("Sandbox runtime images are not built")).toBeInTheDocument();
+    expect(postAttempts).toBe(1);
+    expect(calls.some((call) => call.method === "POST" && call.path === "/api/v1/runs")).toBe(true);
   });
 });

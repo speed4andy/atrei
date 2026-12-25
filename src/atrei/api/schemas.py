@@ -253,6 +253,138 @@ class DashboardSummary(BaseModel):
     version: str
 
 
+# --------------------------------------------------------------------------- runs / runtime
+
+
+class ToolOut(BaseModel):
+    name: str
+    title: str
+    description: str
+    action_class: str
+    requires_url: bool
+    passive_sources: bool
+    timeout_seconds: int
+
+
+class ToolCatalogOut(BaseModel):
+    items: list[ToolOut]
+    total: int
+
+
+class RunCreate(BaseModel):
+    engagement_id: str = Field(min_length=1, max_length=64)
+    tools: list[str] = Field(min_length=1, max_length=20)
+    targets: list[str] = Field(min_length=1, max_length=100)
+
+
+class RunTaskOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    position: int
+    tool: str
+    target: str
+    action_class: str
+    status: str
+    exit_code: int | None = None
+    timed_out: bool = False
+    summary: dict[str, Any] = Field(default_factory=dict)
+    output_path: str | None = None
+    error: str | None = None
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+    @field_serializer("created_at")
+    def _serialize_created(self, value: datetime) -> str:
+        return _iso_utc(value) or ""
+
+    @field_serializer("started_at", "finished_at")
+    def _serialize_optional(self, value: datetime | None) -> str | None:
+        return _iso_utc(value)
+
+
+class RunOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    engagement_id: str
+    kind: str
+    status: str
+    tools: list[str]
+    targets: list[str]
+    cancel_requested: bool
+    summary: dict[str, Any] = Field(default_factory=dict)
+    error: str | None = None
+    created_by: str = ""
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+    @field_serializer("created_at")
+    def _serialize_created(self, value: datetime) -> str:
+        return _iso_utc(value) or ""
+
+    @field_serializer("started_at", "finished_at")
+    def _serialize_optional(self, value: datetime | None) -> str | None:
+        return _iso_utc(value)
+
+
+class RunDetailOut(RunOut):
+    tasks: list[RunTaskOut] = Field(default_factory=list)
+
+
+class RunList(BaseModel):
+    items: list[RunOut]
+    total: int
+
+
+class TaskOutputOut(BaseModel):
+    run_id: str
+    task_id: str
+    tool: str
+    target: str
+    status: str
+    exit_code: int | None = None
+    timed_out: bool = False
+    summary: dict[str, Any] = Field(default_factory=dict)
+    output_path: str | None = None
+    stdout: str = ""
+    stderr: str = ""
+
+
+class EgressDecisionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    run_id: str
+    ts: datetime
+    kind: str
+    decision: str
+    rule_id: str
+    reason: str
+    host: str | None = None
+    port: int | None = None
+    method: str | None = None
+    path: str | None = None
+    resolved_ips: list[str] = Field(default_factory=list)
+    status_code: int | None = None
+    bytes_in: int = 0
+    bytes_out: int = 0
+    client: str | None = None
+
+    @field_serializer("ts")
+    def _serialize_ts(self, value: datetime) -> str:
+        return _iso_utc(value) or ""
+
+
+class EgressList(BaseModel):
+    items: list[EgressDecisionOut]
+    total: int
+    allowed: int
+    denied: int
+
+
 def default_rules_payload() -> list[PolicyRuleOut]:
     return [
         PolicyRuleOut(

@@ -4,6 +4,7 @@ import {
   ChevronRight,
   LogOut,
   Menu,
+  Radar,
   ShieldCheck,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
@@ -15,11 +16,12 @@ import { LanguageSwitch } from "./LanguageSwitch";
 import { systemApi } from "../lib/endpoints";
 import type { AuthUser } from "../lib/types";
 
-export type RouteName = "dashboard" | "engagements" | "policy" | "audit";
+export type RouteName = "dashboard" | "engagements" | "runs" | "policy" | "audit";
 
 const NAV: Array<{ route: RouteName; labelKey: string; icon: typeof Activity }> = [
   { route: "dashboard", labelKey: "nav.dashboard", icon: Activity },
   { route: "engagements", labelKey: "nav.engagements", icon: ShieldCheck },
+  { route: "runs", labelKey: "nav.runs", icon: Radar },
   { route: "policy", labelKey: "nav.policy", icon: BookLock },
   { route: "audit", labelKey: "nav.audit", icon: ChevronRight },
 ];

@@ -35,6 +35,7 @@ SUPPORTED_SCANNERS: frozenset[str] = frozenset(
         "bbot",
         "curl",
         "dalfox",
+        "dig",
         "dnsx",
         "ffuf",
         "gobuster",

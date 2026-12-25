@@ -1,0 +1,467 @@
+"""Docker end-to-end tests for the M1 sandbox runtime and egress gateway.
+
+Run with::
+
+    ATREI_E2E_DOCKER=1 uv run pytest tests/e2e -q
+
+Requirements: Docker daemon reachable, ``atrei runtime build`` already executed and the
+``python:3.12-slim`` image available (pulled automatically by the worker/gateway build).
+The tests start a local lab container on the shared ``atrei-egress`` network and never touch
+the public internet.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from atrei.api.app import create_app
+from atrei.api.deps import CSRF_HEADER
+from atrei.config import Settings
+
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.skipif(
+        os.environ.get("ATREI_E2E_DOCKER") != "1",
+        reason="Docker E2E tests require ATREI_E2E_DOCKER=1 and built runtime images",
+    ),
+]
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+LAB_SERVER = Path(__file__).parent / "lab_server.py"
+EGRESS_NETWORK = "atrei-egress"
+SETUP_TOKEN = "e2e-setup-token-0123456789abcdef"
+ADMIN_PASSWORD = "correct-horse-battery-staple"
+LAB_PORT = 8080
+
+
+def _docker(
+    *args: str, check: bool = True, timeout: float = 90.0
+) -> subprocess.CompletedProcess[str]:
+    completed = subprocess.run(
+        ["docker", *args], capture_output=True, text=True, timeout=timeout, check=False
+    )
+    if check and completed.returncode != 0:
+        raise AssertionError(
+            f"docker {' '.join(args)} failed ({completed.returncode}):\n"
+            f"{completed.stderr.strip()}\n{completed.stdout.strip()}"
+        )
+    return completed
+
+
+def _lab_requests(lab: dict[str, Any]) -> list[dict[str, Any]]:
+    log_path: Path = lab["log_path"]
+    if not log_path.is_file():
+        return []
+    entries: list[dict[str, Any]] = []
+    for line in log_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        with contextlib.suppress(json.JSONDecodeError):
+            entries.append(json.loads(line))
+    return entries
+
+
+@pytest.fixture(scope="module")
+def e2e_workdir() -> Iterator[Path]:
+    """Temporary directory inside the repository (shared with the Docker VM on macOS)."""
+    path = Path(tempfile.mkdtemp(prefix=".atrei-e2e-", dir=str(REPO_ROOT)))
+    try:
+        yield path
+    finally:
+        if os.environ.get("ATREI_E2E_KEEP") != "1":
+            shutil.rmtree(path, ignore_errors=True)
+
+
+@pytest.fixture(scope="module")
+def lab(e2e_workdir: Path) -> Iterator[dict[str, Any]]:
+    if _docker("network", "inspect", EGRESS_NETWORK, check=False).returncode != 0:
+        _docker(
+            "network",
+            "create",
+            "--driver",
+            "bridge",
+            "--label",
+            "atrei.managed=true",
+            "--label",
+            "atrei.role=egress",
+            EGRESS_NETWORK,
+        )
+    log_dir = e2e_workdir / "lab-log"
+    log_dir.mkdir()
+    log_path = log_dir / "requests.jsonl"
+    log_path.touch()
+    name = f"atrei-e2e-lab-{uuid.uuid4().hex[:8]}"
+    _docker(
+        "run",
+        "-d",
+        "--name",
+        name,
+        "--network",
+        EGRESS_NETWORK,
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,noexec,nosuid,size=16m",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges:true",
+        "--pids-limit",
+        "64",
+        "-e",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "-v",
+        f"{LAB_SERVER}:/opt/lab/lab_server.py:ro",
+        "-v",
+        f"{log_dir}:/var/log/lab:rw",
+        "python:3.12-slim",
+        "python",
+        "/opt/lab/lab_server.py",
+        "--port",
+        str(LAB_PORT),
+        "--log",
+        "/var/log/lab/requests.jsonl",
+    )
+    try:
+        deadline = time.monotonic() + 20
+        ready = False
+        logs = ""
+        while time.monotonic() < deadline:
+            logs = (
+                _docker("logs", name, check=False).stdout
+                + _docker("logs", name, check=False).stderr
+            )
+            if "lab listening" in logs:
+                ready = True
+                break
+            time.sleep(0.2)
+        if not ready:
+            raise AssertionError(f"lab server did not start in time:\n{logs}")
+        template = f'{{{{(index .NetworkSettings.Networks "{EGRESS_NETWORK}").IPAddress}}}}'
+        ip = _docker("inspect", "-f", template, name).stdout.strip()
+        assert ip and ip[0].isdigit(), f"unexpected lab IP: {ip!r}"
+        yield {
+            "name": name,
+            "ip": ip,
+            "log_path": log_path,
+            "name_ip": ip,
+        }
+    finally:
+        _docker("rm", "-f", name, check=False)
+
+
+@pytest.fixture(scope="module")
+def client(e2e_workdir: Path, lab: dict[str, Any]) -> Iterator[TestClient]:
+    work = e2e_workdir / "app"
+    work.mkdir()
+    settings = Settings(
+        data_dir=work / "data",
+        web_dir=work / "no-web",
+        host="127.0.0.1",
+        port=8787,
+    )
+    app = create_app(settings, setup_token=SETUP_TOKEN)
+    app.state.runs.gateway_overrides = {
+        "static_hosts": {
+            "in-scope.lab.test": lab["ip"],
+            "out-of-scope.example": lab["ip"],
+            "metadata.lab.test": "169.254.169.254",
+        },
+        "rate_limit_rps": 50.0,
+    }
+    with TestClient(app) as test_client:
+        setup = test_client.post(
+            "/api/v1/auth/setup",
+            json={
+                "setup_token": SETUP_TOKEN,
+                "username": "operator",
+                "password": ADMIN_PASSWORD,
+            },
+        )
+        assert setup.status_code == 201, setup.text
+        test_client.headers.update({CSRF_HEADER: setup.json()["csrf_token"]})
+        yield test_client
+
+
+@pytest.fixture(scope="module")
+def engagement(client: TestClient, lab: dict[str, Any]) -> dict[str, Any]:
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    response = client.post(
+        "/api/v1/engagements",
+        json={
+            "name": "ATREI E2E lab",
+            "client": "Internal lab",
+            "authorization_ref": "E2E-AUTH-001",
+            "authorized_by": "ATREI test suite",
+            "valid_from": (now - timedelta(hours=1)).isoformat(),
+            "valid_until": (now + timedelta(days=1)).isoformat(),
+            "allow_active_checks": True,
+            "rate_limit_rps": 50.0,
+            "in_scope_domains": ["in-scope.lab.test", "*.lab.test"],
+            "in_scope_ips": [f"{lab['ip']}/32"],
+            "allowed_ports": [80, 443, LAB_PORT],
+            "allowed_tools": ["curl", "dig", "nmap", "httpx", "katana", "subfinder"],
+        },
+    )
+    assert response.status_code == 201, response.text
+    engagement_id = response.json()["id"]
+    activated = client.patch(f"/api/v1/engagements/{engagement_id}", json={"status": "active"})
+    assert activated.status_code == 200, activated.text
+    return activated.json()
+
+
+def _start_run(
+    client: TestClient, engagement_id: str, tools: list[str], targets: list[str]
+) -> dict[str, Any]:
+    response = client.post(
+        "/api/v1/runs",
+        json={"engagement_id": engagement_id, "tools": tools, "targets": targets},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _wait_run(client: TestClient, run_id: str, timeout: float = 150.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    last: dict[str, Any] | None = None
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/v1/runs/{run_id}")
+        assert response.status_code == 200, response.text
+        last = response.json()
+        if last["status"] in {"succeeded", "failed", "cancelled"}:
+            return last
+        time.sleep(0.25)
+    raise AssertionError(f"run {run_id} did not finish within {timeout}s: {last}")
+
+
+def _tasks_by_tool(run: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for task in run["tasks"]:
+        grouped.setdefault(task["tool"], []).append(task)
+    return grouped
+
+
+def test_web_recon_happy_path(
+    client: TestClient, engagement: dict[str, Any], lab: dict[str, Any]
+) -> None:
+    before = len(_lab_requests(lab))
+    started = _start_run(
+        client,
+        engagement["id"],
+        ["curl", "httpx", "katana"],
+        ["http://in-scope.lab.test:8080/"],
+    )
+    assert len(started["tasks"]) == 3
+    final = _wait_run(client, started["id"])
+    assert final["status"] == "succeeded", final
+    tasks = _tasks_by_tool(final)
+    for tool in ("curl", "httpx", "katana"):
+        task = tasks[tool][0]
+        assert task["status"] == "done", task
+        assert task["exit_code"] == 0, task
+    assert tasks["curl"][0]["summary"]["result"]["status_code"] == 200
+    httpx_entry = tasks["httpx"][0]["summary"]["result"]["results"][0]
+    assert httpx_entry["status_code"] == 200
+    assert httpx_entry["title"] == "ATREI Lab Home"
+    urls = tasks["katana"][0]["summary"]["result"]["urls"]
+    assert any("/about" in url for url in urls), urls
+    assert any(url.rstrip("/").endswith("in-scope.lab.test:8080") for url in urls), urls
+    summary = final["summary"]
+    assert summary["tasks_done"] == 3
+    assert summary["tasks_failed"] == 0
+    assert summary["egress_allowed"] >= 3
+
+    # katana follows links found on the page, including the redirect traps; every request the
+    # gateway allowed must still be inside the engagement.
+    egress = client.get(f"/api/v1/runs/{started['id']}/egress").json()
+    allowed_rows = [row for row in egress["items"] if row["decision"] == "allow"]
+    assert egress["allowed"] == len(allowed_rows) >= 3
+    assert {row["host"] for row in allowed_rows} == {"in-scope.lab.test"}
+    assert summary["egress_denied"] == egress["denied"]
+
+    output = client.get(
+        f"/api/v1/runs/{started['id']}/tasks/{tasks['curl'][0]['id']}/output"
+    ).json()
+    assert "200 OK" in output["stdout"]
+    assert "ATREI Lab Home" in output["stdout"]
+
+    new_requests = _lab_requests(lab)[before:]
+    paths = {entry["path"] for entry in new_requests}
+    assert "/" in paths
+    assert "/about" in paths
+    assert "/secret" not in paths
+
+
+def test_dns_and_safe_port_scan(
+    client: TestClient, engagement: dict[str, Any], lab: dict[str, Any]
+) -> None:
+    dns_run = _start_run(client, engagement["id"], ["dig"], ["in-scope.lab.test"])
+    dns_final = _wait_run(client, dns_run["id"])
+    assert dns_final["status"] == "succeeded", dns_final
+    dns_task = dns_final["tasks"][0]
+    assert dns_task["status"] == "done", dns_task
+    assert lab["ip"] in dns_task["summary"]["result"]["addresses"]
+    dns_egress = client.get(f"/api/v1/runs/{dns_run['id']}/egress").json()
+    assert any(
+        row["kind"] == "dns" and row["decision"] == "allow" and lab["ip"] in row["resolved_ips"]
+        for row in dns_egress["items"]
+    ), dns_egress
+
+    scan_run = _start_run(client, engagement["id"], ["nmap"], [lab["ip"]])
+    scan_final = _wait_run(client, scan_run["id"])
+    assert scan_final["status"] == "succeeded", scan_final
+    scan_task = scan_final["tasks"][0]
+    assert scan_task["status"] == "done", scan_task
+    open_ports = scan_task["summary"]["result"]["open_ports"]
+    assert any(entry["port"] == LAB_PORT for entry in open_ports), scan_task
+    scan_egress = client.get(f"/api/v1/runs/{scan_run['id']}/egress").json()
+    assert any(
+        row["kind"] == "connect"
+        and row["decision"] == "allow"
+        and row["host"] == lab["ip"]
+        and row["port"] == LAB_PORT
+        for row in scan_egress["items"]
+    ), scan_egress
+    assert all(row["host"] == lab["ip"] for row in scan_egress["items"]), (
+        "scanner must only reach the in-scope IP"
+    )
+
+
+def test_redirects_and_scope_escapes_are_blocked(
+    client: TestClient, engagement: dict[str, Any], lab: dict[str, Any]
+) -> None:
+    before = len(_lab_requests(lab))
+    started = _start_run(
+        client,
+        engagement["id"],
+        ["curl"],
+        [
+            "http://in-scope.lab.test:8080/redirect-out",
+            "http://in-scope.lab.test:8080/redirect-metadata",
+            "http://in-scope.lab.test:8080/redirect-loopback",
+        ],
+    )
+    final = _wait_run(client, started["id"])
+    assert final["status"] == "succeeded", final
+    assert len(final["tasks"]) == 3
+    for task in final["tasks"]:
+        assert task["status"] == "done", task
+        assert task["summary"]["result"]["status_code"] == 403, task
+        assert task["summary"]["result"]["status_codes"][0] == 302, task
+        output = client.get(f"/api/v1/runs/{started['id']}/tasks/{task['id']}/output").json()
+        assert "blocked_by_atrei_gateway" in output["stdout"], output
+
+    egress = client.get(f"/api/v1/runs/{started['id']}/egress?decision=deny").json()
+    assert egress["denied"] >= 3
+    denied_hosts = {row["host"] for row in egress["items"]}
+    assert "out-of-scope.example" in denied_hosts
+    assert "metadata.lab.test" in denied_hosts
+    assert "127.0.0.1" in denied_hosts
+    metadata_rows = [row for row in egress["items"] if row["host"] == "metadata.lab.test"]
+    assert metadata_rows and metadata_rows[0]["rule_id"] == "gateway.always_blocked"
+
+    new_requests = _lab_requests(lab)[before:]
+    assert all(entry["path"] != "/secret" for entry in new_requests)
+    assert all(entry["host"] != "metadata.lab.test" for entry in new_requests)
+    assert all("out-of-scope" not in entry["host"] for entry in new_requests)
+    assert {entry["path"] for entry in new_requests} >= {
+        "/redirect-out",
+        "/redirect-metadata",
+        "/redirect-loopback",
+    }
+
+
+def test_cancel_running_run(
+    client: TestClient, engagement: dict[str, Any], lab: dict[str, Any]
+) -> None:
+    del lab
+    started = _start_run(client, engagement["id"], ["curl"], ["http://in-scope.lab.test:8080/slow"])
+    run_id = started["id"]
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        current = client.get(f"/api/v1/runs/{run_id}").json()
+        if current["status"] == "cancelled":
+            break
+        if current["status"] in {"succeeded", "failed"}:
+            raise AssertionError(f"run finished before cancel could be issued: {current}")
+        if current["status"] == "running" and any(
+            task["status"] == "running" for task in current["tasks"]
+        ):
+            break
+        time.sleep(0.15)
+    else:
+        raise AssertionError("run never reached the running state")
+
+    cancelled = client.post(f"/api/v1/runs/{run_id}/cancel")
+    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()["cancel_requested"] is True
+    final = _wait_run(client, run_id, timeout=60.0)
+    assert final["status"] == "cancelled", final
+    assert final["tasks"][0]["status"] in {"failed", "skipped"}, final
+    assert final["summary"]["tasks_done"] == 0
+
+    again = client.post(f"/api/v1/runs/{run_id}/cancel")
+    assert again.status_code == 409
+    audit = client.get("/api/v1/audit?limit=100").json()["items"]
+    events = {entry["event"] for entry in audit}
+    assert {"run.created", "run.started", "run.cancel_requested", "run.finished"} <= events
+    verify = client.get("/api/v1/audit/verify").json()
+    assert verify["valid"] is True
+
+
+def test_worker_network_cannot_reach_lab_or_internet_directly(lab: dict[str, Any]) -> None:
+    network = f"atrei-e2e-int-{uuid.uuid4().hex[:8]}"
+    _docker("network", "create", "--internal", network)
+    script = (
+        "import socket\n"
+        "def probe(label, host, port):\n"
+        "    try:\n"
+        "        socket.create_connection((host, port), timeout=2).close()\n"
+        "        print(label, 'DIRECT_OK')\n"
+        "    except OSError as exc:\n"
+        "        print(label, 'BLOCKED', type(exc).__name__)\n"
+        f"probe('lab', {lab['ip']!r}, {LAB_PORT})\n"
+        "probe('internet', '1.1.1.1', 443)\n"
+    )
+    try:
+        completed = _docker(
+            "run",
+            "--rm",
+            "--network",
+            network,
+            "--dns",
+            "127.0.0.1",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges:true",
+            "--user",
+            "10001:10001",
+            "python:3.12-slim",
+            "python",
+            "-c",
+            script,
+            check=False,
+            timeout=45,
+        )
+        output = completed.stdout + completed.stderr
+        assert completed.returncode == 0, output
+        assert "DIRECT_OK" not in output, output
+        assert output.count("BLOCKED") >= 2, output
+    finally:
+        _docker("network", "rm", network, check=False)

@@ -6,8 +6,8 @@ commit on `main`.
 | Milestone | Theme | Status |
 | --- | --- | --- |
 | M0 | Foundation: policy engine, auth, engagements, audit, API/CLI/UI skeleton, CI | ✅ done |
-| M1 | Sandbox runtime, egress gateway, baseline safe recon | 🚧 next |
-| M2 | Evidence store, findings, verified proof, reports | ⏳ |
+| M1 | Sandbox runtime, egress gateway, baseline safe recon | ✅ done |
+| M2 | Evidence store, findings, verified proof, reports | 🚧 next |
 | M3 | Agent runtime: planner, workers, LLM profiles, budgets, approvals | ⏳ |
 | M4 | Web/API test coverage, OAST, session capture, coverage ledger | ⏳ |
 | M5 | MCP, skills pack, memory, notifications, exports, docs | ⏳ |
@@ -34,22 +34,41 @@ commit on `main`.
 **Exit criteria:** `uv run pytest`, `uv run ruff check`, `uv run mypy`, `npm run build`,
 `npm test` all pass; `atrei serve` verified live.
 
-## M1 — Engagements runtime, sandbox, egress gateway, baseline recon
+## M1 — Engagements runtime, sandbox, egress gateway, baseline recon (done)
 
 **Goal:** tools actually run, but only inside a sandbox whose only network path is a scope-aware
 gateway.
 
-- Runner service and job queue (DB-backed) with per-task worker containers.
-- Worker image: non-root user, read-only root filesystem, dropped capabilities, `no-new-privileges`,
-  memory/CPU/PID limits, writable scratch tmpfs, no external network route.
-- Egress gateway (authenticated HTTP forward proxy + DNS resolver for workers) enforcing the active
-  engagement scope, port allowlist, DNS pinning and metadata-IP blocking; every request logged.
-- Tool adapters with strict argument builders (no shell interpolation from target data).
-  Baseline recon pack: `subfinder`, `dig`/`dnsx` (passive lookups), `nmap` (safe modes only),
-  `httpx`, `katana` (safe crawl depth).
-- Run lifecycle in API + UI: start recon run, live status, cancel, per-task logs.
-- E2E test against a local lab target proving out-of-scope requests are blocked at the gateway and
-  that a worker has no direct external connectivity.
+- [x] Runner service (`RunManager`) with DB-backed runs/tasks (`runs`, `run_tasks`,
+      `egress_decisions`, migration `0002_m1_runtime`) and one worker container per task.
+- [x] Worker image (`docker/worker/Dockerfile`): non-root `10001:10001`, read-only root filesystem,
+      dropped capabilities, `no-new-privileges`, memory/CPU/PID limits, `noexec` scratch tmpfs, no
+      external network route; stdin JSON task protocol, fixed tool whitelist, no shell.
+- [x] Egress gateway (`docker/gateway/Dockerfile`, `src/atrei/gateway/`): scope-enforcing DNS
+      resolver (UDP+TCP, A/AAAA only) and HTTP proxy (read-only methods + capped `CONNECT` tunnels)
+      per run; active-scope/port checks, DNS resolution, resolved-IP validation, metadata and
+      loopback always blocked, connections pinned to validated IPs, token-bucket rate limiting,
+      JSONL decision log imported into `egress_decisions`; gateway attached only to the shared
+      `atrei-egress` bridge, workers isolated on a per-run `--internal` network.
+- [x] Tool adapters with strict argument builders (no shell interpolation from target data) and
+      defensive output parsers: `curl`, `dig`, `nmap` (TCP connect of allowed ports via
+      proxychains-ng → gateway CONNECT), `httpx`, `katana` (depth 1, bounded), `subfinder` (passive;
+      opt-in `ATREI_PASSIVE_SOURCE_HOSTS`).
+- [x] Run lifecycle in API + CLI + UI: `POST/GET /api/v1/runs`, cancel, per-task output, egress
+      decisions; `atrei runtime status|build|prepare`, `atrei runs list|show|start|cancel`; console
+      **Recon runs** page with live polling, tool picker, cancel, task output and egress table;
+      "Start recon" on active engagements.
+- [x] Fail-closed lifecycle: gateway health wait, hard worker timeout, policy re-check before each
+      task, run summary counts, audit events (`run.created`, `run.started`,
+      `run.cancel_requested`, `run.finished`), stale-run recovery and orphan cleanup at startup.
+- [x] Unit tests for gateway policy/DNS/proxy, tool catalog, Docker wrapper, run manager, runs API
+      and CLI; Docker E2E suite (`tests/e2e/`, `ATREI_E2E_DOCKER=1`) with a local lab container
+      proving happy-path recon (curl/httpx/katana/dig/nmap), blocking of redirects to metadata,
+      loopback and out-of-scope hosts, cancellation and the absence of any direct worker route.
+- [x] CI job `e2e-docker` building both images and running the Docker E2E tests.
+
+**Deferred to M2+:** `dnsx`, `nuclei`, safe `sqlmap` modes, evidence/findings/reports. Egress
+decisions are imported when a run finishes.
 
 ## M2 — Evidence store, findings, verification, reports
 

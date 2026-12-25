@@ -3,7 +3,7 @@
 This document explains how to run ATREI safely and what to do when something looks wrong. See
 [THREAT_MODEL.md](THREAT_MODEL.md) for assets, adversaries and control rationale.
 
-## Supported deployment (M0)
+## Supported deployment (M0–M1)
 
 - **Single operator, local machine.** Run `atrei serve` on loopback (`127.0.0.1:8787` by default)
   and open the console in a local browser.
@@ -15,6 +15,57 @@ This document explains how to run ATREI safely and what to do when something loo
   are marked `Secure` when the request scheme is HTTPS. For normal use, do not set it.
 - **Disk protection.** Keep the data directory private (`~/.atrei`, created with mode `0700`).
   The database and evidence may contain sensitive engagement data.
+
+## Sandbox runtime and egress gateway (M1)
+
+Runs (`POST /api/v1/runs`, `atrei runs start`, or the **Recon runs** console page) execute inside
+Docker containers orchestrated by the local ATREI server:
+
+- **Build the images from this repository.** `atrei runtime build` (or `scripts/build-images.sh`)
+  builds `atrei-worker:local` from `docker/worker/Dockerfile` and `atrei-gateway:local` from
+  `docker/gateway/Dockerfile`. Do not use images from untrusted third parties; if you override
+  `ATREI_WORKER_IMAGE` / `ATREI_GATEWAY_IMAGE`, treat them as code you trust.
+- **No external route from workers.** Each run creates an `--internal` Docker network. Worker
+  containers are attached only to that network, with the run's gateway as their DNS server. The
+  gateway is attached to the shared `atrei-egress` bridge (created automatically) and is the only
+  container with outbound connectivity.
+- **Hardened containers.** Worker and gateway containers run as UID/GID `10001:10001`, with a
+  read-only root filesystem, `--cap-drop ALL`, `no-new-privileges`, memory/CPU/PID limits and a
+  small `noexec` scratch tmpfs. No host paths other than the run's own directory (gateway config
+  read-only, egress log directory, task output files) are mounted, and the Docker socket is never
+  mounted into a worker or gateway.
+- **Scope enforced at the edge.** The gateway re-checks every DNS query, HTTP request and CONNECT
+  tunnel: engagement status and validity window, domain/port allowlist, exclusions, DNS
+  resolution and resolved-IP validation. Metadata/link-local networks, loopback and cloud metadata
+  hostnames are always blocked (even if an engagement tries to list them); private resolved IPs
+  are allowed only when covered by an in-scope IP range. Connections are pinned to the validated
+  address to prevent DNS rebinding. Every decision is appended to
+  `<data_dir>/runs/<run_id>/gateway/egress.jsonl` and imported into the run's egress log, visible
+  in the console and via `GET /api/v1/runs/{id}/egress`.
+- **Read-only egress only.** The gateway forwards only `GET`, `HEAD` and `OPTIONS` requests without
+  request bodies (plain HTTP), or opaque `CONNECT` tunnels for HTTPS and scanner TCP connects.
+  There is no generic TCP relay outside `CONNECT`, no upload, no arbitrary method passthrough.
+  `POST`/`PUT`/`PATCH`/`DELETE` are refused with `403`.
+- **Rate limits and caps.** A shared token bucket enforces the engagement's `rate_limit_rps`
+  (returning `429`/`REFUSED`). Response sizes, tunnel bytes, idle time and request timeouts are
+  capped in the gateway; task output is capped in the worker (2 MB) and in the API.
+- **Passive recon sources are opt-in.** `subfinder` only reaches hosts listed in
+  `ATREI_PASSIVE_SOURCE_HOSTS` (comma-separated public services such as `crt.sh`), on ports 80/443
+  and only if DNS resolution returns public global addresses. By default the list is empty and
+  `subfinder` produces no egress.
+- **Lifecycle safety.** Cancelling a run marks it, force-removes its containers and finalizes it
+  as `cancelled`. On startup, runs left `queued`/`running` by a previous server process are marked
+  `failed`, their egress log is imported, and orphaned containers/networks with ATREI labels are
+  removed. A failed gateway health check fails the run before any worker starts.
+- **Docker access is privileged.** The Docker daemon can start arbitrary containers; anyone who
+  can talk to it (e.g. members of the `docker` group) already has root-equivalent control of the
+  machine. Keep the Docker socket private to your OS account and run ATREI as that account.
+- **Run artifacts.** `<data_dir>/runs/<run_id>/` contains `gateway.json` (scope/validity for the
+  gateway), the gateway's `egress.jsonl` and the task `stdout/stderr` files. They can contain
+  target data and IP addresses; protect `<data_dir>` like the database.
+- **E2E lab tests.** `ATREI_E2E_DOCKER=1 uv run pytest tests/e2e` starts a local lab container on
+  `atrei-egress` with the name prefix `atrei-e2e-lab-` and removes it afterwards; it never sends
+  traffic to the public internet.
 
 ## Authorization requirement
 
@@ -53,7 +104,8 @@ engagement.
 ## Audit log
 
 Every security-relevant event (setup, login success/failure, logout, engagement lifecycle,
-policy checks) is appended to a hash-chained audit log. Each entry stores the previous entry hash
+policy checks, run created/started/finished/cancel-requested) is appended to a hash-chained audit
+log. Each entry stores the previous entry hash
 and its own SHA-256 over canonical JSON. Editing, deleting or reordering rows breaks the chain and
 `/api/v1/audit/verify` (and the console’s Audit page) reports the first invalid entry. The audit
 log never stores passwords, session tokens or API keys. It contains client IPs and usernames.
@@ -73,9 +125,9 @@ ATREI never implements or auto-approves:
 - destructive actions (deleting data, `rm -rf`, disk wipes, shutdown/reboot, SQL OS shells).
 
 The policy engine always blocks these (deny rules evaluated first). Shell classification is
-conservative: unknown commands are treated as state-changing and require approval. In M1+ the
-sandbox and egress gateway re-enforce scope at the network layer so a compromised tool cannot
-reach outside the engagement.
+conservative: unknown commands are treated as state-changing and require approval. The M1 sandbox
+and egress gateway re-enforce scope at the network layer so a compromised tool cannot reach
+outside the engagement.
 
 ## LLM usage (M3+)
 

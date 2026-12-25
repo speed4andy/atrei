@@ -39,13 +39,13 @@ operator approvals and budgets stay in control.
 - **Local-first, model-agnostic, MIT.** One loopback server (`127.0.0.1:8787`), SQLite by default,
   OpenAI / Anthropic / OpenAI-compatible / Ollama profiles plus an offline mock provider.
 
-> **ATREI 1.0** — milestones M0–M6 are complete. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **ATREI 1.0** — milestones M0–M7 are complete and 1.0 is published. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ---
 
 ## Quick start
 
-Requirements: Python 3.12+ with [uv](https://docs.astral.sh/uv/), Node.js 20+, and a running
+Requirements: Python 3.12+ with [uv](https://docs.astral.sh/uv/), Node.js 20.19+ (or 22.12+), and a running
 Docker daemon (Docker Desktop, Colima, …).
 
 ```bash
@@ -84,7 +84,7 @@ flowchart LR
   subgraph Local["Local machine (127.0.0.1) · web console + CLI"]
     UI["React console / Typer CLI"] --> API["FastAPI /api/v1"]
     API --> POLICY["Policy engine (code)"]
-    API --> DB[("SQLite / PostgreSQL")]
+    API --> DB[("SQLite (default)")]
     API --> AUDIT["Hash-chained audit"]
     AGENT["Agent runtime: planner LLM → reporter LLM"] --> POLICY
     AGENT --> APPROVE["Approval queue (ASK)"]
@@ -146,7 +146,7 @@ flowchart LR
 | `curl` | GET with up to 5 redirects (each hop re-validated), captures headers + body | URL | read-only probe |
 | `httpx` | single-thread status/title/redirect fingerprint through the gateway | URL | read-only probe |
 | `katana` | bounded crawl, depth 1, no raw bodies, through the gateway | URL | active check (`allow_active_checks`) |
-| `nuclei` | bundled non-destructive GET templates (`.env`, `.git/config`, directory listing, `phpinfo.php`) | URL | active check |
+| `nuclei` | bundled non-destructive GET templates (`.env`, `.git/config`, directory listing) | URL | active check |
 | `nmap` | TCP connect scan of the engagement's allowed ports via proxychains-ng → gateway CONNECT | IP address | active check |
 | `dig` | A lookup through the gateway's scope-enforcing DNS resolver | hostname | read-only probe |
 | `subfinder` | passive subdomain lookup; reaches only `ATREI_PASSIVE_SOURCE_HOSTS` (empty by default) | hostname | passive |
@@ -318,7 +318,7 @@ All settings use the `ATREI_` environment prefix (or a local `.env` file).
 | --- | --- | --- |
 | `ATREI_DATA_DIR` | `~/.atrei` | Data directory (database, evidence, reports, runs, keys) |
 | `ATREI_HOST` / `ATREI_PORT` | `127.0.0.1` / `8787` | Bind address (non-loopback refused without `ATREI_ALLOW_NON_LOCAL=true`) |
-| `ATREI_DATABASE_URL` | `sqlite:///<data_dir>/atrei.db` | SQLAlchemy URL (SQLite WAL default; PostgreSQL optional) |
+| `ATREI_DATABASE_URL` | `sqlite:///<data_dir>/atrei.db` | SQLAlchemy URL; SQLite in WAL mode is the bundled and tested store in 1.0 (other backends need their own driver and are outside the 1.0 test matrix) |
 | `ATREI_WEB_DIR` | auto-detect `web/dist` | Built console directory |
 | `ATREI_WORKER_IMAGE` / `ATREI_GATEWAY_IMAGE` | `atrei-worker:local` / `atrei-gateway:local` | Runtime images built from this repository |
 | `ATREI_DOCKER_BIN` / `ATREI_EGRESS_NETWORK` | `docker` / `atrei-egress` | Docker CLI and shared outbound bridge |
@@ -364,7 +364,7 @@ See [docs/SECURITY.md](docs/SECURITY.md), [docs/THREAT_MODEL.md](docs/THREAT_MOD
 uv run ruff format --check src tests
 uv run ruff check src tests
 uv run mypy
-uv run pytest -o addopts="" -q                 # 475+ unit/API/CLI tests (Docker E2E skipped)
+uv run pytest -o addopts="" -q                 # 475 unit/API/CLI tests (484 collected with Docker E2E)
 uv run pytest tests/test_security_selftest.py -q
 
 # Docker end-to-end tests (local lab container, no public internet)

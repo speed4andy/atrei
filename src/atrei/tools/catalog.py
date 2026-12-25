@@ -104,7 +104,7 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         title="Safe template checks (nuclei)",
         description=(
             "Runs ATREI's bundled non-destructive nuclei templates (exposed environment file, "
-            "VCS metadata, directory listing, phpinfo) through the gateway proxy. Fixed read-only "
+            "VCS metadata, directory listing) through the gateway proxy. Fixed read-only "
             "GET probes only; no fuzzing, no brute force, no OAST/interactsh."
         ),
         action_class=ActionClass.ACTIVE_CHECK,

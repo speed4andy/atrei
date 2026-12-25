@@ -358,3 +358,13 @@
   daemon; the e2e lab fixture now makes only its mounted log directory/file writable
   (`0777`/`0666`) so the lab no longer fails with `PermissionError` on `requests.jsonl`, and added
   an egress probe plus lab logs to failure diagnostics. CI is green on the final commit.
+
+## 2026-12-25 — README accuracy audit
+
+- Verified README claims against the code and fixed three overstatements: `nuclei` bundles
+  three templates (`.env`, `.git/config`, directory listing) — `phpinfo.php` is flagged from
+  `katana` crawl results, not by a nuclei template (also corrected in `tools/catalog.py`,
+  `skills/web-recon.md`, `docs/ARCHITECTURE.md`); SQLite is the bundled and tested store in
+  1.0 while other SQLAlchemy URLs need their own driver and are outside the 1.0 test matrix;
+  Node requirement is 20.19+ / 22.12+ (Vite 8) and the test count is 475 unit/API/CLI tests
+  (484 collected with Docker E2E). Packaging classifier updated to Production/Stable.

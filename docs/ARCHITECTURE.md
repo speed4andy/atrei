@@ -14,7 +14,7 @@ before it reaches a tool, and every result becomes hash-chained audit data and (
              │        │                         │                                                │
              │        │                         ├──► Policy engine (pure code: ALLOW/ASK/DENY) │
              │        │                         ├──► Audit log (hash-chained, append-only API)  │
-             │        │                         └──► SQL (SQLite WAL by default, PostgreSQL opt)│
+             │        │                         └──► SQL (SQLite WAL)│
              │        ▼                                                                          │
              │   Orchestrator (goals → planner → workers → reporter)        [M3]                 │
              │        │          LLM proposals only; budgets on by default                      │
@@ -109,7 +109,7 @@ Six baseline adapters with fixed argv builders (no shell interpolation; targets 
 | `nmap` | active check | IP address | `-sT -Pn -n` over the engagement's allowed ports; routed through the gateway `CONNECT` proxy via `proxychains-ng`; no SYN/UDP/scripts/OS detection |
 | `httpx` | read-only probe | URL | single-thread JSON-lines fingerprint (status, title, redirect location) through the gateway proxy |
 | `katana` | active check | URL | depth 1, bounded rate, no raw bodies, through the gateway proxy |
-| `nuclei` | active check | URL | bundled non-destructive templates only (`.env`, `.git/config`, directory listing, `phpinfo.php`); fixed GET probes via the gateway, no fuzzing/OAST/headless |
+| `nuclei` | active check | URL | bundled non-destructive templates only (`.env`, `.git/config`, directory listing); fixed GET probes via the gateway, no fuzzing/OAST/headless |
 | `subfinder` | passive | hostname | passive enumeration; only reaches configured public passive sources (empty by default, i.e. no egress) |
 
 Every invocation carries the gateway proxy (`HTTP(S)_PROXY`, `-http-proxy`, `-proxy`, or the
@@ -307,7 +307,9 @@ Audit data records decisions and lifecycle events; it never stores secrets.
 ### Persistence (`src/atrei/db/`)
 
 SQLAlchemy 2 ORM + Alembic migrations. SQLite in WAL mode with foreign keys and a busy timeout is
-the default store (`<data_dir>/atrei.db`); PostgreSQL is supported via `ATREI_DATABASE_URL`.
+the default store (`<data_dir>/atrei.db`) and the only backend covered by the 1.0 test suite.
+`ATREI_DATABASE_URL` accepts any SQLAlchemy URL, but other backends (e.g. PostgreSQL) require
+installing their driver and are outside the 1.0 test matrix.
 
 ### Web console (`web/`)
 

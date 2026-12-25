@@ -2,10 +2,7 @@
 
 # ATREI
 
-**Autonomous security assessment — governed by code, backed by proof.**
-
-Plan authorized assessments, run real tools only inside a hardened sandbox behind a scope-aware
-egress gateway, and tie every finding to redacted, hash-verified evidence.
+**Self-hosted pentest tool for authorized web & network security assessments.**
 
 [![Release](https://img.shields.io/badge/release-1.0.0-2dd4bf)](https://github.com/speed4andy/atrei/releases/tag/v1.0.0)
 [![License](https://img.shields.io/badge/license-MIT-2dd4bf)](LICENSE)
@@ -14,30 +11,47 @@ egress gateway, and tie every finding to redacted, hash-verified evidence.
 [![React](https://img.shields.io/badge/React-19-2dd4bf)](web/package.json)
 [![Docker](https://img.shields.io/badge/runtime-Docker-2dd4bf)](docker/)
 
-[Quick start](#quick-start) · [How it works](#how-it-works) · [Features](#features) · [CLI](#cli) · [Configuration](#configuration) · [Security](#security-model) · [Docs](#documentation)
+[What it does](#what-it-does) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Features](#features) · [CLI](#cli) · [Configuration](#configuration) · [Security](#security-model) · [Docs](#documentation)
 
 </div>
 
 ---
 
-ATREI is a self-hosted, local-first security assessment platform with a web console, a CLI and an
-agent runtime. It is not a chat wrapper around scanners: a deterministic **policy engine** decides
-what may run, a **sandbox runtime** enforces scope at the network layer, an **evidence store** turns
-captured output into proof-gated findings, and an **agent runtime** lets an LLM plan while policy,
-operator approvals and budgets stay in control.
+ATREI runs real reconnaissance and safe-active tools — `curl`, `httpx`, `dig`, `katana`, `nuclei`,
+`nmap` and `subfinder` — inside isolated Docker sandboxes behind a scope-enforcing egress gateway.
+It checks HTTP headers, cookies and server banners, crawls a site for exposed paths, runs safe
+nuclei templates (`.env`, `.git/config`, directory listing), resolves DNS and checks allowed TCP
+ports; an AI agent can also plan and execute the assessment from a plain-language goal.
 
-- **Policy in code, not in prompts.** Every action is classified and evaluated as `ALLOW`, `ASK` or
-  `DENY` before anything runs. The LLM proposes; code decides.
-- **Scope enforced in the network.** Each run gets an internal Docker network and a per-run egress
-  gateway (DNS resolver + read-only HTTP proxy) with DNS pinning, rate limits and metadata/loopback
-  blocking. Workers have no direct route out.
-- **Evidence-first findings.** `verified` is gated in code: a finding is verified only with linked
-  proof evidence of the required kind. Evidence is redacted before hashing, content-addressed and
-  integrity-verifiable.
-- **Autonomy with brakes.** Planner and reporter LLMs, an operator approval queue for `ASK` steps,
-  fail-closed token/cost/time/tool budgets, encrypted API keys, failover and rotation.
-- **Local-first, model-agnostic, MIT.** One loopback server (`127.0.0.1:8787`), SQLite by default,
-  OpenAI / Anthropic / OpenAI-compatible / Ollama profiles plus an offline mock provider.
+The agent (OpenAI, Anthropic, OpenAI-compatible, Ollama or an offline mock) only proposes: a
+deterministic **policy engine** decides `ALLOW` / `ASK` / `DENY` for every step, `ASK` steps wait
+in an operator approval queue, and fail-closed budgets cap tokens, cost, time and tool calls.
+Every finding is tied to redacted, hash-verified evidence and can be exported as a Czech/English
+HTML/JSON report, SARIF, Markdown or JSON.
+
+*Autonomous security assessment — governed by code, backed by proof.*
+
+### What it does
+
+- **Web recon & vulnerability checks** — `curl` / `httpx` HTTP probes (headers, cookies, server
+  banner, redirect chains), `katana` bounded crawl, bundled non-destructive `nuclei` templates,
+  `dig` A lookups and safe `nmap` TCP connect scans of the ports you allow. Nothing outside the
+  engagement scope, allowed ports and authorization window can be reached.
+- **AI agent with brakes** — goal → plan → policy verdicts (`ALLOW` / `ASK` / `DENY`) → sandboxed
+  steps → summary, with `awaiting_approval` for `ASK` steps, an append-only timeline, and fail-closed
+  budgets on tokens, cost (USD), wall time, tool calls and steps.
+- **Evidence-first findings** — content-addressed evidence is redacted before hashing and verified
+  by SHA-256; `verified` is granted only with linked proof evidence; findings carry CWE, CVSS
+  v3.1/v4.0, dedupe and triage history (`false_positive`, `accepted_risk`, `fixed`).
+- **Coverage, OAST & retest** — OpenAPI import with endpoint coverage vs. gaps, safe OAST callback
+  tokens for blind-vulnerability proof, and one-click retest that reopens `fixed` findings when they
+  are re-observed.
+- **Reports, exports & team flow** — Czech/English printable HTML + JSON reports with a sandbox CSP,
+  SARIF 2.1.0 / Markdown / JSON exports, skill packs, engagement memory and webhook notifications.
+- **Local-first console & CLI** — React console (Czech/English) and Typer CLI on one loopback server
+  (`127.0.0.1:8787`), SQLite by default, model-agnostic LLM profiles, MIT.
+- **No lab mode** — ATREI never implements or auto-approves brute force, credential attacks, account
+  changes, persistence, lateral movement, EDR bypass, cloud role abuse or destructive actions.
 
 > **ATREI 1.0** — milestones M0–M7 are complete and 1.0 is published. See [docs/ROADMAP.md](docs/ROADMAP.md).
 

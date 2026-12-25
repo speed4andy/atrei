@@ -376,3 +376,10 @@
 - `scripts/publish.sh` now also runs `gh release edit` so the release title and notes stay in
   sync with `docs/RELEASE_NOTES_<version>.md` on republish (the existing-release branch
   previously only re-uploaded assets).
+
+## 2026-12-25 — README hero rewrite
+
+- Replaced the abstract opening with a plain description: ATREI is a self-hosted pentest tool
+  for authorized web & network security assessments, followed by a concrete "What it does"
+  list (recon & checks, AI agent with policy/approvals/budgets, evidence-first findings,
+  coverage/OAST/retest, reports/exports, local-first console & CLI, no lab mode).

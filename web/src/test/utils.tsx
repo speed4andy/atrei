@@ -1,0 +1,186 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { render } from "@testing-library/react";
+import { vi } from "vitest";
+
+import { App } from "../App";
+import { ToastProvider } from "../components/Toast";
+import { createQueryClient } from "../lib/queryClient";
+import type {
+  AuditEntry,
+  AuditVerification,
+  AuthStatus,
+  AuthUser,
+  DashboardSummary,
+  Engagement,
+  PolicyDecision,
+  PolicyRulesResponse,
+} from "../lib/types";
+
+export interface ApiCall {
+  method: string;
+  path: string;
+  body: unknown;
+  headers: Headers;
+}
+
+export interface ApiReply {
+  status?: number;
+  body?: unknown;
+}
+
+export type ApiHandler = (call: ApiCall) => ApiReply | undefined;
+
+/** Install a fake fetch driven by a handler. Returns the recorded calls. */
+export function mockFetch(handler: ApiHandler): ApiCall[] {
+  const calls: ApiCall[] = [];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const rawUrl =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(rawUrl, "http://localhost");
+    const method = (init?.method ?? "GET").toUpperCase();
+    const body =
+      typeof init?.body === "string" && init.body.length > 0 ? JSON.parse(init.body) : undefined;
+    const call: ApiCall = {
+      method,
+      path: url.pathname + url.search,
+      body,
+      headers: new Headers(init?.headers),
+    };
+    calls.push(call);
+    const reply = handler(call);
+    if (!reply) {
+      throw new Error(`Unhandled API call: ${method} ${call.path}`);
+    }
+    const status = reply.status ?? 200;
+    if (status === 204) {
+      return new Response(null, { status });
+    }
+    return new Response(JSON.stringify(reply.body ?? null), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return calls;
+}
+
+export function renderApp() {
+  const client = createQueryClient();
+  client.setDefaultOptions({
+    queries: { retry: false, staleTime: 0, gcTime: 0 },
+    mutations: { retry: false },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <ToastProvider>
+        <App />
+      </ToastProvider>
+    </QueryClientProvider>,
+  );
+}
+
+export const adminUser: AuthUser = {
+  id: 1,
+  username: "operator",
+  created_at: "2026-01-01T09:00:00Z",
+  last_login_at: "2026-01-02T10:00:00Z",
+};
+
+export const authedStatus: AuthStatus = {
+  initialized: true,
+  authenticated: true,
+  user: adminUser,
+};
+
+export const summaryFixture: DashboardSummary = {
+  engagements_total: 2,
+  engagements_by_status: { draft: 1, active: 1 },
+  audit_entries: 7,
+  audit_chain_valid: true,
+  policy_rules: 15,
+  version: "0.1.0",
+};
+
+export function engagementFixture(overrides: Partial<Engagement> = {}): Engagement {
+  return {
+    id: "eng-1",
+    name: "Acme external",
+    client: "Acme Inc.",
+    description: "",
+    authorization_ref: "AUTH-2026-014",
+    authorized_by: "Jane Doe, CISO",
+    valid_from: "2026-01-01T00:00:00Z",
+    valid_until: "2030-01-01T00:00:00Z",
+    status: "active",
+    allow_active_checks: true,
+    rate_limit_rps: 2,
+    in_scope_domains: ["example.com"],
+    in_scope_ips: ["10.20.0.0/24"],
+    allowed_ports: [80, 443],
+    excluded_domains: [],
+    excluded_ips: [],
+    allowed_tools: ["curl"],
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+export const policyRulesFixture: PolicyRulesResponse = {
+  rules: [
+    {
+      id: "safety.prohibited_tool",
+      verdict: "deny",
+      title: "Prohibited tool",
+      description: "Tools that enable credential attacks are always denied.",
+    },
+    {
+      id: "action.state_changing",
+      verdict: "ask",
+      title: "State-changing action",
+      description: "Any state-changing action requires explicit approval.",
+    },
+  ],
+  prohibited_tags: ["persistence", "brute_force"],
+  prohibited_tools: ["hydra", "hashcat"],
+  action_classes: ["passive", "read_only_probe", "active_check", "state_changing", "prohibited"],
+};
+
+export const auditEntriesFixture: AuditEntry[] = [
+  {
+    id: 2,
+    ts: "2026-01-02T10:05:00Z",
+    actor: "operator",
+    event: "engagement.created",
+    subject: "eng-1",
+    details: { name: "Acme external", status: "draft" },
+    prev_hash: "a".repeat(64),
+    entry_hash: "b".repeat(64),
+  },
+  {
+    id: 1,
+    ts: "2026-01-02T10:00:00Z",
+    actor: "system",
+    event: "auth.setup_completed",
+    subject: "operator",
+    details: { user_id: 1 },
+    prev_hash: "0".repeat(64),
+    entry_hash: "a".repeat(64),
+  },
+];
+
+export const auditVerifyFixture: AuditVerification = {
+  valid: true,
+  entries: 2,
+  first_invalid_id: null,
+  message: "audit chain is intact",
+};
+
+export const askDecisionFixture: PolicyDecision = {
+  verdict: "ask",
+  rule_id: "action.state_changing",
+  reason: "state-changing actions always require operator approval",
+  action_class: "state_changing",
+  requires_approval: true,
+  metadata: {},
+};

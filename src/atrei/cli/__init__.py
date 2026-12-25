@@ -1,0 +1,1 @@
+"""ATREI command line interface."""

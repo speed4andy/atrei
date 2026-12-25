@@ -4,7 +4,9 @@ import {
   Bug,
   CheckCircle2,
   FileText,
+  ListChecks,
   RefreshCw,
+  RotateCw,
   ShieldAlert,
   ShieldCheck,
   XCircle,
@@ -15,6 +17,7 @@ import { useTranslation } from "react-i18next";
 import { useToast } from "../components/Toast";
 import { PageHeader } from "../components/ui";
 import {
+  coverageApi,
   engagementsApi,
   evidenceApi,
   findingsApi,
@@ -82,6 +85,8 @@ export function FindingsPage({ initialEngagementId = null }: { initialEngagement
   const [verifyResults, setVerifyResults] = useState<Record<string, EvidenceVerification>>({});
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [specText, setSpecText] = useState("");
+  const [specError, setSpecError] = useState<string | null>(null);
 
   const engagements = useQuery({ queryKey: ["engagements"], queryFn: engagementsApi.list });
 
@@ -115,6 +120,12 @@ export function FindingsPage({ initialEngagementId = null }: { initialEngagement
     queryFn: () => reportsApi.list(engagementId || undefined),
   });
 
+  const coverage = useQuery({
+    queryKey: ["coverage", engagementId],
+    queryFn: () => coverageApi.get(engagementId),
+    enabled: Boolean(engagementId),
+  });
+
   const engagementItems = useMemo(() => engagements.data?.items ?? [], [engagements.data]);
   const findingItems = useMemo(() => findings.data?.items ?? [], [findings.data]);
 
@@ -123,6 +134,8 @@ export function FindingsPage({ initialEngagementId = null }: { initialEngagement
     setOpenEvidenceId(null);
     setTriageNote("");
     setActionError(null);
+    setSpecText("");
+    setSpecError(null);
   }, [engagementId]);
 
   useEffect(() => {
@@ -169,6 +182,40 @@ export function FindingsPage({ initialEngagementId = null }: { initialEngagement
       setActionError(message);
       notify("error", message);
     },
+  });
+
+  const retestMutation = useMutation({
+    mutationFn: (findingId: string) => findingsApi.retest(findingId),
+    onSuccess: async (run) => {
+      setActionError(null);
+      notify("success", t("findingsPage.triage.retestToast", { run: run.id.slice(0, 8) }));
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["finding", run.engagement_id] }),
+        queryClient.invalidateQueries({ queryKey: ["findings"] }),
+        queryClient.invalidateQueries({ queryKey: ["runs"] }),
+        queryClient.invalidateQueries({ queryKey: ["coverage"] }),
+        queryClient.invalidateQueries({ queryKey: ["audit"] }),
+      ]);
+    },
+    onError: (error) => {
+      const message = errorText(error, t, "findingsPage.triage.retestError");
+      setActionError(message);
+      notify("error", message);
+    },
+  });
+
+  const importSpecMutation = useMutation({
+    mutationFn: () => coverageApi.importSpec(engagementId, specText),
+    onSuccess: async (result) => {
+      setSpecError(null);
+      setSpecText("");
+      notify("success", t("findingsPage.coverage.imported", { count: result.imported }));
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["coverage", engagementId] }),
+        queryClient.invalidateQueries({ queryKey: ["audit"] }),
+      ]);
+    },
+    onError: (error) => setSpecError(errorText(error, t, "findingsPage.coverage.importError")),
   });
 
   const reportMutation = useMutation({
@@ -533,6 +580,17 @@ export function FindingsPage({ initialEngagementId = null }: { initialEngagement
                       {t("findingsPage.triage.reopen")}
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    disabled={retestMutation.isPending}
+                    onClick={() => retestMutation.mutate(finding.id)}
+                  >
+                    <RotateCw size={14} aria-hidden="true" />
+                    {retestMutation.isPending
+                      ? t("findingsPage.triage.retestWorking")
+                      : t("findingsPage.triage.retest")}
+                  </button>
                   {statusMutation.isPending && (
                     <span className="working">{t("findingsPage.triage.working")}</span>
                   )}
@@ -759,6 +817,147 @@ export function FindingsPage({ initialEngagementId = null }: { initialEngagement
               </li>
             ))}
           </ul>
+        )}
+      </section>
+
+      <section className="panel coverage-panel" aria-label={t("findingsPage.coverage.title")}>
+        <div className="panel-head">
+          <h2>
+            <ListChecks size={17} aria-hidden="true" />
+            {t("findingsPage.coverage.title")}
+          </h2>
+          <span className="panel-sub">{t("findingsPage.coverage.subtitle")}</span>
+        </div>
+
+        {!engagementId ? (
+          <p className="hint">{t("findingsPage.coverage.needEngagement")}</p>
+        ) : (
+          <>
+            {coverage.isError && (
+              <div className="note note-error" role="alert">
+                <AlertTriangle size={16} aria-hidden="true" />
+                <span>{errorText(coverage.error, t, "findingsPage.coverage.loadError")}</span>
+              </div>
+            )}
+            {coverage.isLoading && (
+              <div className="empty-inline" aria-busy="true">
+                <p>{t("common.loading")}</p>
+              </div>
+            )}
+            {coverage.data && (
+              <>
+                <div className="coverage-totals">
+                  <div className="coverage-stat">
+                    <span>{t("findingsPage.coverage.totals.endpoints")}</span>
+                    <strong>{coverage.data.totals.endpoints_total ?? 0}</strong>
+                  </div>
+                  <div className="coverage-stat coverage-ok">
+                    <span>{t("findingsPage.coverage.totals.tested")}</span>
+                    <strong>{coverage.data.totals.tested ?? 0}</strong>
+                  </div>
+                  <div className="coverage-stat coverage-gap">
+                    <span>{t("findingsPage.coverage.totals.gaps")}</span>
+                    <strong>{coverage.data.totals.gaps ?? 0}</strong>
+                  </div>
+                  <div className="coverage-stat">
+                    <span>{t("findingsPage.coverage.totals.coverage")}</span>
+                    <strong>{coverage.data.totals.coverage_percent ?? 0} %</strong>
+                  </div>
+                  <div className="coverage-stat">
+                    <span>{t("findingsPage.coverage.totals.verified")}</span>
+                    <strong>{coverage.data.totals.verified_total ?? 0}</strong>
+                  </div>
+                </div>
+
+                <div className="coverage-import">
+                  <div className="field">
+                    <label htmlFor="coverage-spec">{t("findingsPage.coverage.specLabel")}</label>
+                    <textarea
+                      id="coverage-spec"
+                      rows={3}
+                      value={specText}
+                      placeholder={t("findingsPage.coverage.specPlaceholder")}
+                      onChange={(event) => setSpecText(event.target.value)}
+                    />
+                    <span className="hint">{t("findingsPage.coverage.specHint")}</span>
+                  </div>
+                  {specError && (
+                    <div className="form-error" role="alert">
+                      <AlertTriangle size={15} aria-hidden="true" />
+                      <span>{specError}</span>
+                    </div>
+                  )}
+                  <div className="form-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      disabled={importSpecMutation.isPending || specText.trim().length === 0}
+                      onClick={() => importSpecMutation.mutate()}
+                    >
+                      <ListChecks size={14} aria-hidden="true" />
+                      {importSpecMutation.isPending
+                        ? t("findingsPage.coverage.importing")
+                        : t("findingsPage.coverage.import")}
+                    </button>
+                  </div>
+                </div>
+
+                {coverage.data.entries.length === 0 ? (
+                  <p className="hint">{t("findingsPage.coverage.empty")}</p>
+                ) : (
+                  <div className="table-wrap">
+                    <table className="data-table coverage-table">
+                      <thead>
+                        <tr>
+                          <th>{t("findingsPage.coverage.table.status")}</th>
+                          <th>{t("findingsPage.coverage.table.endpoint")}</th>
+                          <th>{t("findingsPage.coverage.table.source")}</th>
+                          <th>{t("findingsPage.coverage.table.evidence")}</th>
+                          <th>{t("findingsPage.coverage.table.findings")}</th>
+                          <th>{t("findingsPage.coverage.table.severity")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {coverage.data.entries.map((entry) => (
+                          <tr key={`${entry.method}-${entry.path}`}>
+                            <td>
+                              <span
+                                className={`status-badge ${entry.status === "tested" ? "astatus-ok" : "astatus-warn"}`}
+                              >
+                                {entry.status === "tested"
+                                  ? t("findingsPage.coverage.statusTested")
+                                  : t("findingsPage.coverage.statusGap")}
+                              </span>
+                            </td>
+                            <td className="mono-cell coverage-endpoint">
+                              <span className="method-chip">{entry.method}</span> {entry.path}
+                              {entry.discovered && (
+                                <span className="badge-soft coverage-discovered">
+                                  {t("findingsPage.coverage.discovered")}
+                                </span>
+                              )}
+                            </td>
+                            <td>{entry.source}</td>
+                            <td className="mono-cell">{entry.evidence_count}</td>
+                            <td className="mono-cell">{entry.finding_count}</td>
+                            <td>
+                              {entry.max_severity ? (
+                                <span className={`sev-badge sev-${entry.max_severity}`}>
+                                  {t(`severity.${entry.max_severity}`)}
+                                </span>
+                              ) : (
+                                "—"
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
+          </>
         )}
       </section>
     </>

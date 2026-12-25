@@ -6,6 +6,7 @@ import { App } from "../App";
 import { ToastProvider } from "../components/Toast";
 import { createQueryClient } from "../lib/queryClient";
 import type {
+  CoverageReport,
   AgentApproval,
   AgentEvent,
   AgentRun,
@@ -678,4 +679,72 @@ export function agentDetailFixture(overrides: Partial<AgentRunDetail> = {}): Age
 export function agentRunFixture(overrides: Partial<AgentRun> = {}): AgentRun {
   const { steps: _steps, approvals: _approvals, events: _events, ...run } = agentDetailFixture();
   return { ...run, ...overrides };
+}
+
+
+export function coverageReportFixture(overrides: Partial<CoverageReport> = {}): CoverageReport {
+  return {
+    engagement_id: "eng-1",
+    entries: [
+      {
+        method: "GET",
+        path: "/",
+        source: "openapi",
+        discovered: true,
+        auth_required: false,
+        operation_id: null,
+        summary: "Home",
+        evidence_count: 2,
+        finding_count: 0,
+        verified_findings: 0,
+        max_severity: null,
+        status: "tested",
+      },
+      {
+        method: "POST",
+        path: "/admin",
+        source: "openapi",
+        discovered: false,
+        auth_required: true,
+        operation_id: null,
+        summary: "Admin action",
+        evidence_count: 0,
+        finding_count: 0,
+        verified_findings: 0,
+        max_severity: null,
+        status: "gap",
+      },
+    ],
+    totals: {
+      endpoints_total: 2,
+      spec_endpoints: 2,
+      observed_endpoints: 0,
+      tested: 1,
+      gaps: 1,
+      with_findings: 0,
+      coverage_percent: 50,
+      evidence_total: 3,
+      findings_total: 1,
+      verified_total: 1,
+    },
+    ...overrides,
+  };
+}
+
+export function coverageEntryFixture(overrides: Partial<CoverageReport["entries"][number]> = {}) {
+  return {
+    method: "GET",
+    path: "/health",
+    source: "openapi",
+    discovered: false,
+    auth_required: false,
+    operation_id: "getHealth",
+    summary: "Health check",
+    evidence_count: 0,
+    finding_count: 0,
+    verified_findings: 0,
+    max_severity: null,
+    status: "gap",
+    ...overrides,
+  };
 }

@@ -34,8 +34,8 @@ it in the code:
 | M1 | Sandbox runtime, egress gateway, baseline recon | ✅ |
 | M2 | Evidence store, findings, verification, reports | ✅ |
 | M3 | Agent runtime (planner/workers), LLM profiles, budgets, approvals | ✅ |
-| M4 | Web/API test coverage, OAST, session capture, coverage ledger | 🚧 next |
-| M5 | MCP, skills pack, memory, notifications, exports, docs | ⏳ |
+| M4 | Web/API coverage ledger, OAST correlation, retest workflow | ✅ |
+| M5 | Skills pack, memory, notifications, exports, docs | 🚧 next |
 | M6 | Hardening, security self-test, signed release 1.0 | ⏳ |
 | M7 | GitHub publication, full README, release assets | ⏳ |
 
@@ -110,6 +110,11 @@ atrei approvals list --pending
 atrei approvals approve <approval-id> --note "approved for this window"
 atrei approvals deny <approval-id>
 atrei agent cancel <agent-run-id>
+
+atrei coverage import <engagement-id> --file openapi.yaml
+atrei coverage show <engagement-id> [--gaps] [--json]
+atrei oast create <engagement-id> --description "Blind SSRF probe" --ttl-hours 24
+atrei oast list <engagement-id>
 ```
 
 `atrei policy check` exits `0` for ALLOW, `2` for ASK (and usage errors), `1` for DENY. Add
@@ -200,7 +205,34 @@ Completed sandbox tasks are analyzed automatically into **evidence** and **findi
   links to the findings page.
 
 See [ADR 0005](docs/adr/0005-evidence-findings-reports.md) for design details and limitations
-(redaction is best effort, reports are snapshots, `sqlmap`/TLS checks are deferred).
+(redaction is best effort, reports are snapshots; `sqlmap`/TLS checks are deferred beyond 1.0).
+
+## Coverage ledger, OAST and retest (M4)
+
+- **Coverage ledger** — import an OpenAPI 3.x document (JSON/YAML) via the console, API
+  (`POST /api/v1/engagements/{id}/api-spec`) or `atrei coverage import <engagement> --file spec.yaml`.
+  ATREI parses it offline and merges its operations with paths observed in captured evidence
+  (`http_exchange`, `crawl_result`, `nuclei_match`), matching `/users/{id}` templates against real
+  paths. `GET /api/v1/engagements/{id}/coverage` / `atrei coverage show` / the **Coverage** panel on
+  the Findings page show each endpoint as `tested` or `gap` with evidence count, findings, max
+  severity and overall coverage percentage. Crawl-only discoveries are listed as observed gaps
+  until an HTTP exchange, nuclei match or finding covers them.
+- **Safe OAST correlation** — create per-engagement tokens (`atrei oast create` or
+  `POST /api/v1/engagements/{id}/oast-tokens`), plant them in payloads, and forward callbacks to the
+  public relay endpoint `/api/v1/oast/callback/<token>` (GET or POST). Callbacks are bounded
+  (fixed header subset, 32 KB body cap), redacted and stored as content-addressed
+  `oast_callback` evidence with SHA-256 verification; unknown tokens get `404`, expired tokens
+  `410`. An `oast_callback` finding is `verified` only when that evidence is linked as proof.
+  ATREI never sends callbacks itself; the API stays loopback-only (use your own relay/tunnel if a
+  target needs an internet-reachable listener).
+- **Retest workflow** — `POST /api/v1/findings/{id}/retest` (or **Run retest** in the console)
+  schedules a scoped sandbox run with the finding's source tool on its asset through the normal
+  policy path (`created_by=retest:<actor>`, audited). Findings without an automatic adapter are
+  refused (`409`/`422`) and must be retested manually. When a retest re-observes a finding marked
+  `fixed`, it reopens automatically and its status is re-derived from the merged evidence;
+  `false_positive` and `accepted_risk` are never overridden by automation.
+
+See [ADR 0007](docs/adr/0007-coverage-oast-retest.md) for details and limitations.
 
 ## Agent runtime (M3)
 

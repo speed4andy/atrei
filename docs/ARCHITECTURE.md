@@ -214,10 +214,37 @@ The LLM proposes; deterministic code decides; the sandbox executes; a reporter s
 
 Rationale: [ADR 0006](adr/0006-agent-runtime-goals-plan-policy-approvals.md).
 
+### Coverage ledger, OAST and retest (`services/{coverage,oast}.py`, `api_endpoints`, `oast_tokens`) — implemented in M4
+
+- **Coverage ledger**: OpenAPI 3.x JSON/YAML documents supplied by the operator (≤ 2 MB, parsed
+  offline, never fetched by the server) are imported into `api_endpoints` (method, path template,
+  operationId, summary, parameters, `auth_required` with root-security inheritance; unique per
+  engagement, ≤ 500 operations). `build_coverage` merges spec endpoints with paths observed in
+  evidence (`http_exchange`, `crawl_result`, `nuclei_match`), matches observed paths against path
+  templates (`/users/{id}` ↔ `/users/42`) and marks each entry `tested` (evidence count > 0 or a
+  finding maps to the path) or `gap`, with evidence/finding/verified counts, max severity, totals
+  and coverage percentage. API: `POST /engagements/{id}/api-spec`,
+  `GET /engagements/{id}/coverage`; CLI `atrei coverage import|show`; console Coverage panel.
+- **OAST correlation**: `oast_tokens` holds random `atrei<20 hex>` tokens per engagement with TTL,
+  callback count/timestamps and bounded callback history (25). Public
+  `GET/POST /api/v1/oast/callback/<token>` (no session, CSRF-exempt) records a fixed header
+  subset, capped body (32 KB), redacted query/path/body as content-addressed **`oast_callback`**
+  evidence and returns only a status JSON (`unknown` 404, `expired` 410). `oast_callback` is a
+  proof requirement: findings become `verified` only when such evidence is linked as proof.
+  API: `/engagements/{id}/oast-tokens`, `/oast-tokens/{id}`; CLI `atrei oast create|list`.
+- **Retest**: `request_retest` schedules a normal scoped sandbox run (`tools=[source_tool]`,
+  `targets=[asset]`, `created_by=retest:<actor>`) through the standard planning/policy path and
+  records a `retest_requested` finding event (audited). Re-observation of a `fixed` finding reopens
+  it and re-derives its evidence-backed status; `false_positive`/`accepted_risk` stay protected.
+  API: `POST /findings/{id}/retest`; console "Run retest" button.
+
+Rationale: [ADR 0007](adr/0007-coverage-oast-retest.md).
+
 ### API (`src/atrei/api/`)
 
 FastAPI with `/api/v1` routes for auth, engagements, policy, audit, system status, tools, runs,
-evidence, findings, reports, LLM profiles, agent runs and approvals.
+evidence, findings, reports, LLM profiles, agent runs, approvals, coverage, OAST tokens and the
+public OAST callback relay.
 OpenAPI and Swagger/ReDoc are available at `/api/docs` and `/api/redoc` (loopback only). The
 built React console is served from `/` when present.
 
@@ -299,6 +326,8 @@ Typer application:
 - `atrei llm list|add|remove` — LLM profiles (API key via `--api-key-env`, encrypted at rest)
 - `atrei agent start|list|show|cancel` — goal-driven agent runs (waits for approval/finish)
 - `atrei approvals list|approve|deny` — operator approval queue for ASK-level steps
+- `atrei coverage import|show` — OpenAPI import and coverage ledger (tested endpoints, gaps)
+- `atrei oast create|list` — out-of-band interaction tokens and callback correlation
 
 ## Target runtime architecture (M4–M6)
 

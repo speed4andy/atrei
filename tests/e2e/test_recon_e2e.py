@@ -778,3 +778,141 @@ def test_agent_run_waits_for_operator_approval_then_resumes(
     events = {entry["event"] for entry in audit}
     assert {"approval.approved", "agent_run.finished"} <= events
     assert client.get("/api/v1/audit/verify").json()["valid"] is True
+
+
+def test_oast_coverage_and_retest_flow(
+    client: TestClient, engagement: dict[str, Any], lab: dict[str, Any]
+) -> None:
+    del lab
+    engagement_id = engagement["id"]
+
+    # Seed the engagement with a real sandbox run (curl + nuclei) so coverage is based on live
+    # evidence and findings, independent of the other tests in this module.
+    seeded = _start_run(
+        client, engagement_id, ["curl", "nuclei"], ["http://in-scope.lab.test:8080/"]
+    )
+    seeded_final = _wait_run(client, seeded["id"], timeout=240.0)
+    assert seeded_final["status"] == "succeeded", seeded_final
+
+    # 1) OAST token + public callback (unauthenticated, different client) -> redacted evidence.
+    created = client.post(
+        f"/api/v1/engagements/{engagement_id}/oast-tokens",
+        json={"description": "E2E blind callback", "ttl_hours": 2},
+    )
+    assert created.status_code == 201, created.text
+    token_body = created.json()
+    token = token_body["token"]
+    assert token.startswith("atrei") and token_body["callback_url"].endswith(token)
+
+    from fastapi.testclient import TestClient as _UnauthenticatedClient
+
+    anonymous = _UnauthenticatedClient(client.app)
+    try:
+        callback = anonymous.post(
+            f"/api/v1/oast/callback/{token}",
+            content=b"password=lab-oast-secret&probe=1",
+            headers={
+                "User-Agent": "oast-relay-e2e/1",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+        )
+        assert callback.status_code == 200 and callback.json() == {"status": "ok"}
+        assert anonymous.get("/api/v1/oast/callback/atrei-unknown").status_code == 404
+    finally:
+        anonymous.close()
+
+    token_after = client.get(f"/api/v1/oast-tokens/{token_body['id']}").json()
+    assert token_after["callback_count"] == 1 and len(token_after["callbacks"]) == 1
+    evidence_list = client.get(
+        f"/api/v1/evidence?engagement_id={engagement_id}&kind=oast_callback"
+    ).json()
+    assert evidence_list["total"] == 1
+    oast_evidence_id = evidence_list["items"][0]["id"]
+    oast_content = client.get(f"/api/v1/evidence/{oast_evidence_id}/content").json()
+    assert "lab-oast-secret" not in oast_content["content"]
+    assert "password=[REDACTED]" in oast_content["content"]
+    assert "oast-relay-e2e/1" in oast_content["content"]
+    assert client.get(f"/api/v1/evidence/{oast_evidence_id}/verify").json()["valid"] is True
+
+    oast_finding = client.post(
+        "/api/v1/findings",
+        json={
+            "engagement_id": engagement_id,
+            "title": "Server-side request confirmed by OAST callback",
+            "severity": "high",
+            "category": "ssrf",
+            "asset": "http://in-scope.lab.test:8080/",
+            "proof_requirement": "oast_callback",
+            "evidence_ids": [oast_evidence_id],
+        },
+    )
+    assert oast_finding.status_code == 201, oast_finding.text
+    assert oast_finding.json()["status"] == "verified"
+    assert oast_finding.json()["evidence"][0]["kind"] == "oast_callback"
+
+    # 2) Coverage ledger: import an OpenAPI spec; observed evidence marks / and /.env tested.
+    spec = (
+        "openapi: 3.0.3\n"
+        "info: {title: E2E, version: '1.0'}\n"
+        "paths:\n"
+        "  /:\n    get: {summary: Home}\n"
+        "  /.env:\n    get: {summary: Environment file}\n"
+        "  /admin:\n    post:\n      summary: Admin\n      security: [{bearer: []}]\n"
+    )
+    imported = client.post(f"/api/v1/engagements/{engagement_id}/api-spec", json={"content": spec})
+    assert imported.status_code == 201, imported.text
+    assert imported.json()["imported"] == 3
+    coverage = client.get(f"/api/v1/engagements/{engagement_id}/coverage").json()
+    entries = {(entry["method"], entry["path"]): entry for entry in coverage["entries"]}
+    assert entries[("GET", "/")]["status"] == "tested"
+    assert entries[("GET", "/")]["evidence_count"] >= 1
+    env_entry = entries[("GET", "/.env")]
+    assert env_entry["status"] == "tested" and env_entry["finding_count"] >= 1
+    assert env_entry["verified_findings"] >= 1
+    admin_entry = entries[("POST", "/admin")]
+    assert admin_entry["status"] == "gap" and admin_entry["auth_required"] is True
+    assert coverage["totals"]["endpoints_total"] >= 3
+    assert coverage["totals"]["tested"] >= 2 and coverage["totals"]["gaps"] >= 1
+    assert coverage["totals"]["coverage_percent"] > 0
+
+    # 3) Retest: a curl header finding schedules a scoped curl run and is re-observed.
+    findings = client.get(f"/api/v1/findings?engagement_id={engagement_id}&limit=200").json()
+    curl_finding = next(
+        item
+        for item in findings["items"]
+        if item["source_tool"] == "curl" and item["category"] == "headers"
+    )
+    assert curl_finding["proof_requirement"] == "http_exchange"
+    retest = client.post(f"/api/v1/findings/{curl_finding['id']}/retest")
+    assert retest.status_code == 201, retest.text
+    retest_run = retest.json()
+    assert retest_run["tools"] == ["curl"]
+    assert retest_run["targets"] == [curl_finding["asset"]]
+    assert retest_run["created_by"] == "retest:operator"
+    final_run = _wait_run(client, retest_run["id"], timeout=150.0)
+    assert final_run["status"] == "succeeded", final_run
+    assert final_run["summary"]["tasks_done"] == 1
+    detail = client.get(f"/api/v1/findings/{curl_finding['id']}").json()
+    events = [event["event"] for event in detail["events"]]
+    assert "retest_requested" in events and "reobserved" in events
+    assert detail["status"] == "verified"
+
+    manual = client.post(
+        "/api/v1/findings",
+        json={
+            "engagement_id": engagement_id,
+            "title": "Manual observation without sandbox adapter",
+            "severity": "low",
+            "category": "general",
+            "asset": "note://manual",
+        },
+    )
+    assert manual.status_code == 201
+    refused = client.post(f"/api/v1/findings/{manual.json()['id']}/retest")
+    assert refused.status_code == 409
+    assert "no automatic retest adapter" in refused.json()["detail"]
+
+    audit = client.get("/api/v1/audit?limit=300").json()["items"]
+    events = {entry["event"] for entry in audit}
+    assert {"coverage.spec_imported", "oast_token.created", "finding.retest_requested"} <= events
+    assert client.get("/api/v1/audit/verify").json()["valid"] is True

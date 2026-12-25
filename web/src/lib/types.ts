@@ -403,6 +403,44 @@ export interface ReportList {
   total: number;
 }
 
+export interface CoverageEntry {
+  method: string;
+  path: string;
+  source: string;
+  discovered: boolean;
+  auth_required: boolean | null;
+  operation_id: string | null;
+  summary: string;
+  evidence_count: number;
+  finding_count: number;
+  verified_findings: number;
+  max_severity: string | null;
+  status: "tested" | "gap" | string;
+}
+
+export interface CoverageReport {
+  engagement_id: string;
+  entries: CoverageEntry[];
+  totals: {
+    endpoints_total?: number;
+    spec_endpoints?: number;
+    observed_endpoints?: number;
+    tested?: number;
+    gaps?: number;
+    with_findings?: number;
+    coverage_percent?: number;
+    evidence_total?: number;
+    findings_total?: number;
+    verified_total?: number;
+  };
+}
+
+export interface CoverageImportResult {
+  imported: number;
+  endpoints_total: number;
+  spec_version: string;
+}
+
 export type LLMProviderType = "mock" | "openai" | "anthropic" | "openai_compatible" | "ollama";
 
 export interface LLMProfile {

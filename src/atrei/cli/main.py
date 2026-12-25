@@ -27,6 +27,7 @@ from atrei.db.migrate import run_migrations
 from atrei.db.models import (
     AgentApproval,
     AgentRun,
+    Engagement,
     Evidence,
     Finding,
     Report,
@@ -58,6 +59,12 @@ from atrei.services.agents import (
     ApprovalNotFound,
     create_agent_run,
 )
+from atrei.services.coverage import (
+    CoverageError,
+    CoverageNotFound,
+    build_coverage,
+    import_openapi_spec,
+)
 from atrei.services.evidence import (
     EvidenceNotFound,
     list_evidence,
@@ -77,6 +84,12 @@ from atrei.services.llm import (
     get_profile_by_name,
     list_profiles,
     profile_out,
+)
+from atrei.services.oast import (
+    OastError,
+    OastNotFound,
+    create_oast_token,
+    list_oast_tokens,
 )
 from atrei.services.reports import (
     REPORT_FORMATS,
@@ -115,6 +128,8 @@ report_app = typer.Typer(help="Czech/English HTML + JSON reports.")
 llm_app = typer.Typer(help="LLM provider profiles (keys encrypted at rest).")
 agent_app = typer.Typer(help="Goal-driven agent runs: plan, approve, execute, report.")
 approvals_app = typer.Typer(help="Operator approval queue for ASK-level agent steps.")
+coverage_app = typer.Typer(help="Coverage ledger: OpenAPI import, tested endpoints, gaps.")
+oast_app = typer.Typer(help="Out-of-band interaction tokens and callback correlation.")
 app.add_typer(policy_app, name="policy")
 app.add_typer(db_app, name="db")
 app.add_typer(runtime_app, name="runtime")
@@ -125,6 +140,8 @@ app.add_typer(report_app, name="report")
 app.add_typer(llm_app, name="llm")
 app.add_typer(agent_app, name="agent")
 app.add_typer(approvals_app, name="approvals")
+app.add_typer(coverage_app, name="coverage")
+app.add_typer(oast_app, name="oast")
 
 
 def _version_callback(value: bool) -> None:
@@ -1671,6 +1688,174 @@ def approvals_deny(
 ) -> None:
     """Deny a pending ASK-level step; the run resumes without executing it."""
     _decide_approval_cli(approval_id, "deny", note, emit_json)
+
+
+# --------------------------------------------------------------------------- coverage / oast
+
+
+@coverage_app.command("show")
+def coverage_show(
+    engagement_id: Annotated[str, typer.Argument(help="Engagement id.")],
+    gaps_only: Annotated[
+        bool, typer.Option("--gaps", help="Only show untested endpoints.")
+    ] = False,
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """Show the coverage ledger (endpoints, tested status, linked findings and gaps)."""
+    _settings, session_factory, _audit = _storage_context()
+    with session_factory() as session:
+        try:
+            report = build_coverage(session, engagement_id)
+        except CoverageNotFound as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(code=1) from exc
+    entries = report["entries"]
+    if gaps_only:
+        entries = [entry for entry in entries if entry["status"] == "gap"]
+    if emit_json:
+        typer.echo(json.dumps({**report, "entries": entries}, indent=2, default=str))
+        return
+    totals = report["totals"]
+    typer.secho(
+        f"Coverage {engagement_id}: {totals['tested']}/{totals['endpoints_total']} endpoints "
+        f"tested ({totals['coverage_percent']}%), {totals['gaps']} gap(s), "
+        f"{totals['verified_total']} verified finding(s)",
+        bold=True,
+    )
+    if not entries:
+        typer.echo("No endpoints recorded.")
+        return
+    for entry in entries:
+        marker = "OK  " if entry["status"] == "tested" else "GAP "
+        typer.echo(
+            f"[{marker}] {entry['method']:<6} {entry['path']:<40} source={entry['source']:<8} "
+            f"evidence={entry['evidence_count']} findings={entry['finding_count']} "
+            f"severity={entry['max_severity'] or '-'}"
+        )
+
+
+@coverage_app.command("import")
+def coverage_import(
+    engagement_id: Annotated[str, typer.Argument(help="Engagement id.")],
+    file: Annotated[Path, typer.Option("--file", "-f", help="OpenAPI JSON/YAML document.")],
+) -> None:
+    """Import endpoints from an OpenAPI 3.x document into the coverage ledger."""
+    try:
+        content = file.read_text(encoding="utf-8")
+    except OSError as exc:
+        typer.secho(f"Cannot read '{file}': {exc}", fg="red", err=True)
+        raise typer.Exit(code=2) from exc
+    _settings, session_factory, audit = _storage_context()
+    with session_factory() as session:
+        try:
+            result = import_openapi_spec(session, engagement_id, content, actor="cli")
+        except CoverageNotFound as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(code=1) from exc
+        except CoverageError as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(code=2) from exc
+    audit.record(
+        "cli",
+        "coverage.spec_imported",
+        subject=engagement_id,
+        details={
+            "imported": result["imported"],
+            "endpoints_total": result["endpoints_total"],
+            "spec_version": result["spec_version"],
+        },
+    )
+    typer.secho(
+        f"[OK  ] Imported {result['imported']} new endpoint(s); total {result['endpoints_total']} "
+        f"(spec {result['spec_version'] or 'unknown'}).",
+        fg="green",
+    )
+
+
+@oast_app.command("create")
+def oast_create(
+    engagement_id: Annotated[str, typer.Argument(help="Engagement id.")],
+    description: Annotated[
+        str, typer.Option("--description", "-d", help="What the token is for.")
+    ] = "",
+    ttl_hours: Annotated[int, typer.Option("--ttl-hours", min=1, max=168)] = 24,
+) -> None:
+    """Create an out-of-band interaction token; callbacks become redacted evidence."""
+    _settings, session_factory, audit = _storage_context()
+    with session_factory() as session:
+        try:
+            row = create_oast_token(
+                session,
+                engagement_id=engagement_id,
+                description=description,
+                created_by="cli",
+                ttl_hours=ttl_hours,
+            )
+        except OastNotFound as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(code=1) from exc
+        except OastError as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(code=2) from exc
+        token_id, token, expires = row.id, row.token, row.expires_at.isoformat() + "Z"
+    audit.record(
+        "cli",
+        "oast_token.created",
+        subject=token_id,
+        details={"engagement_id": engagement_id, "description": description, "expires_at": expires},
+    )
+    typer.secho(f"[OK  ] OAST token created: {token}", fg="green", bold=True)
+    typer.echo(f"  id        : {token_id}")
+    typer.echo(f"  expires   : {expires}")
+    typer.echo(f"  callback  : /api/v1/oast/callback/{token}")
+    typer.echo(
+        "  (Plant the token in a payload; callbacks are correlated and stored as "
+        "redacted evidence.)"
+    )
+
+
+@oast_app.command("list")
+def oast_list(
+    engagement_id: Annotated[str, typer.Argument(help="Engagement id.")],
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """List OAST tokens and their callback counts."""
+    _settings, session_factory, _audit = _storage_context()
+    with session_factory() as session:
+        engagement = session.get(Engagement, engagement_id)
+        if engagement is None:
+            typer.secho("Engagement not found.", fg="red", err=True)
+            raise typer.Exit(code=1)
+        rows = list_oast_tokens(session, engagement_id=engagement_id)
+        now = datetime.now(UTC).replace(tzinfo=None)
+        items: list[dict[str, Any]] = [
+            {
+                "id": row.id,
+                "token": row.token,
+                "description": row.description,
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+                "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+                "expired": bool(row.expires_at and now > row.expires_at),
+                "callback_count": int(row.callback_count or 0),
+                "last_callback_at": row.last_callback_at.isoformat()
+                if row.last_callback_at
+                else None,
+                "callbacks": list(row.callbacks or []),
+            }
+            for row in rows
+        ]
+    if emit_json:
+        typer.echo(json.dumps(items, indent=2, default=str))
+        return
+    if not items:
+        typer.echo("No OAST tokens found.")
+        return
+    for item in items:
+        state = "expired" if item["expired"] else "active"
+        typer.echo(
+            f"{item['id']}  {item['token']}  callbacks={item['callback_count']}  {state}  "
+            f"expires={item['expires_at']}  {item['description'][:50]}"
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover

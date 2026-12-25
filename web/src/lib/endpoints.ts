@@ -17,6 +17,8 @@ import type {
   EngagementUpdate,
   EvidenceContent,
   EvidenceList,
+  CoverageImportResult,
+  CoverageReport,
   EvidenceVerification,
   FindingDetail,
   FindingList,
@@ -138,6 +140,16 @@ export const findingsApi = {
     api.post<FindingDetail>(`/findings/${encodeURIComponent(id)}/status`, payload),
   attachEvidence: (id: string, payload: { evidence_id: string; relation: "proof" | "supporting" }) =>
     api.post<FindingDetail>(`/findings/${encodeURIComponent(id)}/evidence`, payload),
+  retest: (id: string) => api.post<RunDetail>(`/findings/${encodeURIComponent(id)}/retest`),
+};
+
+export const coverageApi = {
+  get: (engagementId: string) =>
+    api.get<CoverageReport>(`/engagements/${encodeURIComponent(engagementId)}/coverage`),
+  importSpec: (engagementId: string, content: string) =>
+    api.post<CoverageImportResult>(`/engagements/${encodeURIComponent(engagementId)}/api-spec`, {
+      content,
+    }),
 };
 
 export const evidenceApi = {

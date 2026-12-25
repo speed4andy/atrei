@@ -155,6 +155,7 @@ _CS: dict[str, Any] = {
         "crawl_result": "Výsledek crawlu",
         "tool_output": "Výstup nástroje",
         "manual_note": "Ruční poznámka",
+        "oast_callback": "OAST callback",
     },
     "relation_labels": {"proof": "Přímý důkaz", "supporting": "Podpůrný důkaz"},
     "event_labels": {
@@ -163,6 +164,7 @@ _CS: dict[str, Any] = {
         "verified": "Ověřeno",
         "status_changed": "Změna stavu",
         "reobserved": "Znovu pozorováno",
+        "retest_requested": "Vyžádán retest",
     },
 }
 
@@ -286,6 +288,7 @@ _EN: dict[str, Any] = {
         "crawl_result": "Crawl result",
         "tool_output": "Tool output",
         "manual_note": "Manual note",
+        "oast_callback": "OAST callback",
     },
     "relation_labels": {"proof": "Proof", "supporting": "Supporting"},
     "event_labels": {
@@ -294,6 +297,7 @@ _EN: dict[str, Any] = {
         "verified": "Verified",
         "status_changed": "Status changed",
         "reobserved": "Re-observed",
+        "retest_requested": "Retest requested",
     },
 }
 

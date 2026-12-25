@@ -791,3 +791,75 @@ class AgentApprovalList(BaseModel):
 class ApprovalDecision(BaseModel):
     decision: str = Field(pattern="^(approve|deny)$")
     note: str = Field(default="", max_length=2000)
+
+
+# --------------------------------------------------------------------------- coverage / OAST
+
+
+class OpenApiImport(BaseModel):
+    content: str = Field(min_length=1, max_length=2_000_000)
+
+
+class CoverageImportOut(BaseModel):
+    imported: int
+    endpoints_total: int
+    spec_version: str = ""
+
+
+class CoverageEntryOut(BaseModel):
+    method: str
+    path: str
+    source: str
+    discovered: bool = False
+    auth_required: bool | None = None
+    operation_id: str | None = None
+    summary: str = ""
+    evidence_count: int = 0
+    finding_count: int = 0
+    verified_findings: int = 0
+    max_severity: str | None = None
+    status: str
+
+
+class CoverageOut(BaseModel):
+    engagement_id: str
+    entries: list[CoverageEntryOut] = Field(default_factory=list)
+    totals: dict[str, Any] = Field(default_factory=dict)
+
+
+class OastTokenCreate(BaseModel):
+    description: str = Field(default="", max_length=300)
+    ttl_hours: int = Field(default=24, ge=1, le=168)
+
+
+class OastCallbackOut(BaseModel):
+    ts: str
+    method: str
+    path: str
+    remote_ip: str
+    evidence_id: str
+
+
+class OastTokenOut(BaseModel):
+    id: str
+    engagement_id: str
+    token: str
+    description: str = ""
+    created_by: str = ""
+    created_at: str
+    expires_at: str
+    expired: bool
+    callback_count: int = 0
+    first_callback_at: str | None = None
+    last_callback_at: str | None = None
+    callbacks: list[OastCallbackOut] = Field(default_factory=list)
+    callback_url: str
+
+
+class OastTokenList(BaseModel):
+    items: list[OastTokenOut]
+    total: int
+
+
+class OastCallbackAck(BaseModel):
+    status: str = "ok"

@@ -164,6 +164,24 @@ and M6 adds signed release artifacts). Tenant isolation does not exist: ATREI is
 - Analyzer failures never block run finalization; the error is recorded in the run summary
   (`analysis_error`) and `run.finished` still fires.
 
+### Coverage ledger, OAST and retest (M4, implemented)
+
+- OpenAPI documents are parsed offline with size/operation caps (`yaml.safe_load`, ≤ 2 MB, ≤ 500
+  endpoints) and never cause server-side fetches; only structural fields are stored. Coverage is
+  derived from real captured evidence and linked findings, so an inflated scanner report cannot
+  mark endpoints as tested without an HTTP exchange, nuclei match or finding.
+- The public OAST callback endpoint treats every byte as hostile: fixed header subset, 32 KB body
+  cap, redacted query/path/body/headers written as content-addressed evidence, capped callback
+  history, random per-engagement tokens, 404/410 for unknown/expired tokens and a minimal status
+  response. Callbacks cannot modify findings directly — a finding is verified only when an
+  operator links `oast_callback` evidence as proof.
+- Retest runs use the normal planning/policy path inside the sandbox, so scope, validity window,
+  allowed tools, rate limits and gateway checks all apply. Findings without a sandbox adapter are
+  refused; `fixed` findings reopen automatically when re-observed, while `false_positive` and
+  `accepted_risk` stay protected from automation.
+- Bounded coverage/OAST tables: endpoint rows deduplicated per (engagement, method, path), callback
+  history trimmed to 25 entries, evidence content capped by `max_evidence_bytes`.
+
 ## Prompt injection and “agent goes rogue” scenarios
 
 | Scenario | Why ATREI resists |
@@ -195,6 +213,12 @@ and M6 adds signed release artifacts). Tenant isolation does not exist: ATREI is
   provider reports zero cost.
 - `worker_profile` is stored for forward compatibility; M3 executes deterministic tool steps, not
   a free-form worker LLM loop.
+- The OAST relay is unauthenticated by design and protected only by token entropy, bounded
+  processing and redaction; for internet-exposed deployments put an operator-controlled rate
+  limiting relay in front and keep the ATREI API on loopback. No IP allowlist is enforced on
+  callbacks (targets may call back from arbitrary addresses).
+- Coverage is only as complete as the imported OpenAPI spec and captured evidence; endpoints that
+  appear in neither are not listed. `sqlmap` and TLS checks are not part of 1.0.
 - `sqlmap` safe modes and TLS certificate inspection are not part of M2; automatic checks are
   limited to offline analysis, bundled nuclei templates and safe HTTP probes.
 - `nmap` executes through `proxychains-ng` so its `connect()` calls go through the gateway's

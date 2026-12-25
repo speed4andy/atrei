@@ -13,6 +13,8 @@ import {
   agentEventFixture,
   agentRunFixture,
   authedStatus,
+  coverageEntryFixture,
+  coverageReportFixture,
   egressListFixture,
   engagementFixture,
   evidenceContentFixture,
@@ -801,6 +803,7 @@ describe("findings and reports", () => {
         "GET /api/v1/engagements": () => ({
           body: { items: [engagementFixture({ allowed_tools: ["curl"] })], total: 1 },
         }),
+        "GET /api/v1/engagements/eng-1/coverage": () => ({ body: coverageReportFixture() }),
         "GET /api/v1/findings": () => ({
           body: findingListFixture({ items: [findingFixture({ status })], ...countsFor(status) }),
         }),
@@ -959,6 +962,7 @@ describe("findings and reports", () => {
         "GET /api/v1/engagements": () => ({
           body: { items: [engagementFixture()], total: 1 },
         }),
+        "GET /api/v1/engagements/eng-1/coverage": () => ({ body: coverageReportFixture() }),
         "GET /api/v1/findings": (call) => {
           const url = new URL(call.path, "http://localhost");
           const engagementId = url.searchParams.get("engagement_id");
@@ -1358,5 +1362,116 @@ describe("agent runtime", () => {
     expect(profileDeletes).toEqual(["prof-1"]);
     expect(await within(profilesPanel).findByText(/No LLM profiles yet/)).toBeInTheDocument();
     expect(calls.some((call) => call.method === "DELETE" && call.path === "/api/v1/llm/profiles/prof-1")).toBe(true);
+  });
+});
+
+describe("coverage ledger and retest", () => {
+  it("shows the coverage ledger, imports an OpenAPI spec and triggers a retest run", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/engagements";
+
+    let coverage = coverageReportFixture();
+    const specPosts: unknown[] = [];
+    let retestCalls = 0;
+
+    const calls = mockFetch(
+      baseHandlers({
+        "GET /api/v1/engagements": () => ({
+          body: { items: [engagementFixture({ allowed_tools: ["curl"] })], total: 1 },
+        }),
+        "GET /api/v1/findings": () => ({
+          body: findingListFixture({ items: [findingFixture({ source_tool: "curl" })] }),
+        }),
+        "GET /api/v1/findings/finding-1": () => ({
+          body: findingDetailFixture({ source_tool: "curl" }),
+        }),
+        "GET /api/v1/reports": () => ({ body: { items: [], total: 0 } }),
+        "GET /api/v1/engagements/eng-1/coverage": () => ({ body: coverage }),
+        "POST /api/v1/engagements/eng-1/api-spec": (call) => {
+          specPosts.push(call.body);
+          coverage = coverageReportFixture({
+            entries: [...coverage.entries, coverageEntryFixture()],
+            totals: {
+              ...coverage.totals,
+              endpoints_total: 3,
+              spec_endpoints: 3,
+              gaps: 2,
+              coverage_percent: 33.3,
+            },
+          });
+          return { status: 201, body: { imported: 1, endpoints_total: 3, spec_version: "3.0.3" } };
+        },
+        "POST /api/v1/findings/finding-1/retest": () => {
+          retestCalls += 1;
+          return {
+            status: 201,
+            body: runDetailFixture({
+              id: "run-retest-1",
+              tools: ["curl"],
+              targets: ["http://example.com/"],
+              created_by: "retest:operator",
+            }),
+          };
+        },
+      }),
+    );
+
+    renderApp();
+    const card = (await screen.findByText("Acme external")).closest("article") as HTMLElement;
+    await user.click(within(card).getByRole("button", { name: "Findings" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Findings" })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (call) => call.method === "GET" && call.path === "/api/v1/engagements/eng-1/coverage",
+        ),
+      ).toBe(true),
+    );
+
+    const panel = screen.getByRole("region", { name: "Coverage ledger" });
+    const coverageView = within(panel);
+    expect(await coverageView.findByText("/admin")).toBeInTheDocument();
+    const gapRow = coverageView.getByText("/admin").closest("tr") as HTMLElement;
+    expect(within(gapRow).getByText("Gap")).toBeInTheDocument();
+    const homeRow = coverageView.getByText("/", { selector: "td" }).closest("tr") as HTMLElement;
+    expect(within(homeRow).getByText("Tested")).toBeInTheDocument();
+    expect(within(homeRow).getByText("observed")).toBeInTheDocument();
+    expect(within(gapRow).getByText("POST")).toBeInTheDocument();
+    expect(coverageView.getByText("Endpoints").closest(".coverage-stat")).toHaveTextContent("2");
+    expect(coverageView.getByText("Coverage").closest(".coverage-stat")).toHaveTextContent("50 %");
+    expect(coverageView.getByText("Verified findings").closest(".coverage-stat")).toHaveTextContent(
+      "1",
+    );
+
+    // Import an OpenAPI document: posted as {content}, the ledger refreshes with the new gap.
+    const spec = "openapi: 3.0.3\npaths:\n  /health:\n    get: {}";
+    await user.click(screen.getByLabelText("OpenAPI spec (JSON or YAML)"));
+    await user.paste(spec);
+    await user.click(screen.getByRole("button", { name: "Import OpenAPI spec" }));
+    expect(await screen.findByText("Imported 1 new endpoint(s).")).toBeInTheDocument();
+    expect(specPosts).toEqual([{ content: spec }]);
+    expect(await coverageView.findByText("/health")).toBeInTheDocument();
+    expect(coverageView.getByText("Endpoints").closest(".coverage-stat")).toHaveTextContent("3");
+    expect(coverageView.getByText("Coverage").closest(".coverage-stat")).toHaveTextContent("33.3 %");
+    expect(screen.getByLabelText("OpenAPI spec (JSON or YAML)")).toHaveValue("");
+
+    // Retest the finding in the sandbox: the API schedules a scoped run.
+    expect(retestCalls).toBe(0);
+    await user.click(screen.getByRole("button", { name: "Run retest" }));
+    expect(
+      await screen.findByText("Retest started as run #run-rete."),
+    ).toBeInTheDocument();
+    expect(retestCalls).toBe(1);
+    expect(
+      calls.some(
+        (call) => call.method === "POST" && call.path === "/api/v1/findings/finding-1/retest",
+      ),
+    ).toBe(true);
+    expect(
+      calls.some(
+        (call) =>
+          call.method === "POST" && call.path === "/api/v1/engagements/eng-1/api-spec",
+      ),
+    ).toBe(true);
   });
 });

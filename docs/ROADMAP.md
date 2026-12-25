@@ -9,8 +9,8 @@ commit on `main`.
 | M1 | Sandbox runtime, egress gateway, baseline safe recon | ✅ done |
 | M2 | Evidence store, findings, verified proof, reports | ✅ done |
 | M3 | Agent runtime: planner, workers, LLM profiles, budgets, approvals | ✅ done |
-| M4 | Web/API test coverage, OAST, session capture, coverage ledger | 🚧 next |
-| M5 | MCP, skills pack, memory, notifications, exports, docs | ⏳ |
+| M4 | Web/API test coverage, OAST, coverage ledger, retest | ✅ done |
+| M5 | Skills pack, memory, notifications, exports, docs | 🚧 next |
 | M6 | Hardening, security self-test, signed release 1.0 | ⏳ |
 | M7 | GitHub publication, full English README, release assets | ⏳ |
 
@@ -159,15 +159,40 @@ budgets and approvals on by default.
 **Deferred to M4+:** chat-style multi-turn worker LLM loops (M3 executes deterministic planned
 tool steps), automatic resume of agent runs after a server crash, OAST/tool-specific deep checks.
 
-## M4 — Web/API coverage, OAST, session capture, coverage ledger
+## M4 — Web/API coverage, OAST, coverage ledger, retest (done)
 
-- HTTP/API testing workflows: endpoint discovery from OpenAPI and observed traffic, auth/session
-  context capture (operator-supplied or browser-imported; never credential attacks).
-- Safe OAST integration for blind vulnerability confirmation (DNS/HTTP callbacks correlated to
-  payloads; OAST tokens redacted from evidence).
-- Coverage ledger: map tested endpoints/parameters to findings and gaps so the operator sees what
-  was and was not covered.
-- Findings dedupe/triage improvements and retest workflow.
+**Goal:** see what was tested and what is missing, confirm blind interactions safely, and retest
+findings in a scoped way.
+
+- [x] OpenAPI 3.x import (JSON/YAML, offline, ≤ 2 MB, ≤ 500 operations) into `api_endpoints`
+      (`POST /api/v1/engagements/{id}/api-spec`, `atrei coverage import --file`, UI textarea in the
+      Coverage panel) with method/path/operationId/summary/parameters/auth_required (root security
+      inheritance + explicit `security: []` override) and per-engagement upsert.
+- [x] Coverage ledger (`GET /api/v1/engagements/{id}/coverage`, `atrei coverage show [--gaps]`,
+      Findings → Coverage panel): merges spec endpoints with paths observed in evidence
+      (`http_exchange`, `crawl_result`, `nuclei_match`), template matching for `/users/{id}`,
+      per-entry `tested|gap`, evidence/finding/verified counts, max severity, totals and
+      coverage percentage; crawl-only discoveries remain gaps until tested.
+- [x] Safe OAST correlation: `oast_tokens` (random `atrei…` tokens, TTL 1–168 h capped by
+      engagement validity, description, callback history ≤ 25, counts), public
+      `GET/POST /api/v1/oast/callback/<token>` (unknown 404, expired 410, fixed header subset,
+      32 KB body cap, redaction, CSRF-exempt, no session), callbacks stored as redacted
+      `oast_callback` evidence with integrity verification; `oast_callback` is a proof requirement
+      that verifies a finding only when linked as proof; API/CLI (`oast create|list`).
+- [x] Retest workflow: `POST /api/v1/findings/{id}/retest` (UI "Run retest") schedules a scoped
+      normal sandbox run with the finding's source tool on its asset (`created_by retest:<actor>`,
+      full policy evaluation, runtime preflight 503, audit `finding.retest_requested`); findings
+      without an adapter → 409/422. Re-observation of a `fixed` finding reopens it and re-derives
+      the evidence-backed status; `false_positive` / `accepted_risk` stay protected.
+- [x] Console: Coverage panel (totals, spec import, entries table) and retest button on the
+      Findings page; Czech + English strings.
+- [x] Tests: coverage import/ledger service + API, OAST service/API redaction + verification +
+      expiry, retest service/API + fixed-reopen rule, CLI, Docker E2E (OAST callback → verified
+      finding, coverage from live curl+nuclei evidence, retest run re-observes a finding), Vitest
+      coverage/retest test; ADR 0007 and docs.
+
+**Deferred beyond 1.0:** safe read-only `sqlmap` detection modes and TLS certificate inspection
+(not required for the read-only/safe-active baseline); browser-imported session capture.
 
 ## M5 — Ecosystem and experience
 

@@ -3,6 +3,34 @@
 All notable changes to ATREI are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses semantic versioning.
 
+## [Unreleased] — M4
+
+### Added
+
+- Coverage ledger: offline OpenAPI 3.x import (JSON/YAML, ≤ 2 MB, ≤ 500 operations) into
+  `api_endpoints` via `POST /api/v1/engagements/{id}/api-spec`, `atrei coverage import --file` or
+  the console Coverage panel; `GET /api/v1/engagements/{id}/coverage` / `atrei coverage show`
+  merges spec endpoints with paths observed in `http_exchange`, `crawl_result` and `nuclei_match`
+  evidence (template matching `/users/{id}` ↔ `/users/42`), marks each endpoint `tested` or `gap`
+  with evidence/finding/verified counts, max severity and coverage percentage.
+- Safe OAST correlation: `oast_tokens` (per-engagement random tokens, TTL 1–168 h capped by
+  engagement validity, bounded callback history), public `GET/POST /api/v1/oast/callback/<token>`
+  (fixed header subset, 32 KB body cap, redaction, CSRF-exempt, minimal status responses) storing
+  callbacks as content-addressed redacted `oast_callback` evidence; `oast_callback` proof
+  requirement verifies findings only when linked as proof; API (`/oast-tokens`,
+  `/engagements/{id}/oast-tokens`) and CLI (`atrei oast create|list`).
+- Retest workflow: `POST /api/v1/findings/{id}/retest` / console "Run retest" schedules a scoped
+  sandbox run with the finding's source tool on its asset through normal policy and audit
+  (`finding.retest_requested`); findings without an automatic adapter are refused (409/422);
+  re-observation of a `fixed` finding reopens it and re-derives the evidence-backed status while
+  `false_positive`/`accepted_risk` stay protected.
+- DB migration `0005_m4_coverage` (`api_endpoints`, `oast_tokens`); console Coverage panel
+  (totals, spec import textarea, entries table), retest button, Czech + English strings.
+- Tests: coverage import/ledger service + API, OAST service/API (redaction, verification, expiry),
+  retest service/API and fixed-reopen rule, CLI, Docker E2E (OAST → verified finding, coverage
+  from live curl+nuclei evidence, retest run re-observing a finding), Vitest coverage/retest test;
+  ADR 0007 and docs.
+
 ## [Unreleased] — M3
 
 ### Added

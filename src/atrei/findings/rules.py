@@ -29,6 +29,7 @@ EVIDENCE_KINDS: tuple[str, ...] = (
     "crawl_result",
     "tool_output",
     "manual_note",
+    "oast_callback",
 )
 PROOF_REQUIREMENTS: tuple[str, ...] = EVIDENCE_KINDS
 

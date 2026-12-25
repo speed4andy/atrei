@@ -215,10 +215,58 @@
   killed process are not automatically resumed in M3 (they can be cancelled).
 - `gh` CLI still not installed; needed for M7 publication under `speed4andy`.
 
-## Next: M4
+## 2026-12-25 — M4 complete
 
-- Web/API coverage: endpoint discovery from OpenAPI and observed traffic, auth/session context
-  capture (operator-supplied), safe read-only `sqlmap` detection modes, TLS certificate inspection,
-  safe OAST callback correlation, coverage ledger mapping tested surfaces to findings and gaps,
-  findings dedupe/triage/retest improvements.
+**Backend**
+
+- Coverage ledger (`services/coverage.py`, `api_endpoints`): offline OpenAPI 3.x JSON/YAML import
+  (≤ 2 MB, ≤ 500 operations, root security inheritance, explicit `security: []` override,
+  parameters, operationId, summary) with per-engagement upsert; `build_coverage` merges spec
+  endpoints with paths observed in evidence, matches path templates, marks `tested`/`gap` with
+  evidence/finding/verified counts, max severity, totals and coverage percentage.
+- OAST (`services/oast.py`, `oast_tokens`, evidence kind `oast_callback`): random per-engagement
+  tokens with TTL and bounded callback history; public GET/POST `/api/v1/oast/callback/<token>`
+  (fixed header subset, 32 KB body cap, redaction, CSRF-exempt, 404/410 for unknown/expired,
+  minimal status JSON) storing callbacks as content-addressed `oast_callback` evidence; proof
+  requirement verifies findings only when linked as proof.
+- Retest: `request_retest` creates a normal scoped sandbox run with the finding's source tool on
+  its asset (policy-checked, one task, `retest:<actor>`, audited); findings without an adapter are
+  refused; re-observation of a `fixed` finding reopens it and re-derives status from merged
+  evidence while `false_positive`/`accepted_risk` stay protected.
+- DB: `api_endpoints`, `oast_tokens` + migration `0005_m4_coverage`.
+- API: `POST /engagements/{id}/api-spec`, `GET /engagements/{id}/coverage`,
+  `POST/GET /engagements/{id}/oast-tokens`, `GET /oast-tokens/{id}`, public
+  `GET/POST /oast/callback/{token}`, `POST /findings/{id}/retest`; audit events
+  `coverage.spec_imported`, `oast_token.created`, `finding.retest_requested`.
+- CLI: `atrei coverage import|show`, `atrei oast create|list`.
+
+**Frontend** (`web/`)
+
+- Findings page: Coverage panel (totals, OpenAPI spec import textarea + button, entries table with
+  tested/gap badges, observed marker, evidence/findings counts, max severity) and "Run retest"
+  action in the triage box; Czech + English strings.
+
+**Verification**
+
+- Backend: `uv run ruff format --check src tests`, `uv run ruff check src tests`, `uv run mypy`
+  clean; `uv run pytest` — 455 passed, 9 skipped (Docker E2E gated by `ATREI_E2E_DOCKER=1`).
+- Docker E2E: `ATREI_E2E_DOCKER=1 uv run pytest tests/e2e` — 9 passed (M1–M3 suite + M4 flow:
+  public OAST callback → redacted evidence → verified finding, OpenAPI import + coverage ledger
+  from live curl/nuclei evidence, retest run re-observing a curl header finding, manual finding
+  retest refused with 409).
+- Frontend: `npm test` — 36 passed; `npm run build` clean (495.94 kB JS, 45.47 kB CSS).
+
+**Notes / deferred**
+
+- Safe read-only `sqlmap` detection modes and TLS certificate inspection are deferred beyond 1.0;
+  browser-imported session capture is not included (manual findings/evidence remain available).
+- The OAST callback endpoint is intentionally unauthenticated and bounded; use an operator relay
+  for internet-reachable callbacks and keep the API on loopback.
+- `gh` CLI still not installed; needed for M7 publication under `speed4andy`.
+
+## Next: M5
+
+- Skills pack (methodology notes injected into planner prompts), engagement memory with operator
+  review, notifications (safe webhook payloads for approval requests / run completion), Markdown
+  and SARIF exports, and completion of operator documentation in English and Czech.
 

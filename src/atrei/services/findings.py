@@ -8,7 +8,15 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from atrei.db.models import Engagement, Evidence, Finding, FindingEvent, FindingEvidence, utcnow
+from atrei.db.models import (
+    Engagement,
+    Evidence,
+    Finding,
+    FindingEvent,
+    FindingEvidence,
+    Run,
+    utcnow,
+)
 from atrei.findings.cvss import CvssError, validate_cvss
 from atrei.findings.rules import (
     CONFIDENCE_LEVELS,
@@ -19,6 +27,8 @@ from atrei.findings.rules import (
     finding_status_for_evidence,
     satisfied_proof_evidence,
 )
+from atrei.services.runs import RunConflict, RunNotFound, create_run
+from atrei.tools.catalog import TOOL_SPECS
 
 
 class FindingNotFound(LookupError):
@@ -224,21 +234,36 @@ def create_or_update_finding(
     )
     now = utcnow()
     if existing is not None:
+        previous_status = existing.status
         existing.last_seen_at = now
         if description and not existing.description:
             existing.description = description
         if remediation and not existing.remediation:
             existing.remediation = remediation
+        # A finding previously marked "fixed" that is observed again is reopened so the
+        # evidence-backed status can be re-derived (false_positive / accepted_risk stay protected).
+        reopened_from_fixed = previous_status == "fixed"
+        if reopened_from_fixed:
+            existing.status = "open"
+            existing.verification_reason = "Finding re-appeared after being marked fixed."
         for evidence_item, relation in evidence or []:
             _link_with_event(existing, evidence_item, relation, actor)
         _add_event(
             existing,
             event="reobserved",
             actor=actor,
-            from_status=existing.status,
+            from_status=previous_status,
             to_status=existing.status,
-            note="The finding was observed again by a new run.",
-            details={"source_tool": source_tool, "dedupe_key": key},
+            note=(
+                "The finding was observed again and reopened after being marked fixed."
+                if reopened_from_fixed
+                else "The finding was observed again by a new run."
+            ),
+            details={
+                "source_tool": source_tool,
+                "dedupe_key": key,
+                "reopened_from_fixed": reopened_from_fixed,
+            },
         )
         evaluate_verification(existing, actor=actor)
         existing.updated_at = now
@@ -434,3 +459,57 @@ def counts_for_engagement(db: Session, engagement_id: str) -> tuple[dict[str, in
         if status in by_status:
             by_status[status] += int(count)
     return by_severity, by_status
+
+
+def request_retest(
+    db: Session,
+    finding: Finding,
+    *,
+    policy_engine: Any,
+    actor: str = "operator",
+    max_tasks: int = 25,
+) -> Run:
+    """Schedule a scoped recon run re-executing the finding's source tool on its asset.
+
+    The run goes through the normal planning/policy path (active engagement, allowed tool set,
+    scope); its analyzer output is deduplicated into the existing finding as a re-observation. A
+    finding marked ``fixed`` that is observed again by the retest run is reopened and re-derived
+    from evidence. Findings without a sandbox source tool must be retested manually.
+    """
+    tool = (finding.source_tool or "").strip().lower()
+    if tool not in TOOL_SPECS:
+        raise FindingConflict(
+            "This finding has no automatic retest adapter "
+            f"(source tool: '{finding.source_tool or 'manual'}'). "
+            "Re-run the tool manually and attach new evidence."
+        )
+    target = (finding.asset or "").strip()
+    if not target:
+        raise FindingConflict("Finding has no asset that could be retested.")
+    try:
+        run = create_run(
+            db,
+            engagement_id=finding.engagement_id,
+            tools=[tool],
+            targets=[target],
+            created_by=f"retest:{actor}"[:128],
+            policy_engine=policy_engine,
+            max_tasks=max_tasks,
+        )
+    except (RunConflict, RunNotFound) as exc:
+        raise FindingConflict(str(exc)) from exc
+    except ValueError as exc:
+        raise FindingValidationError(f"cannot retest automatically: {exc}") from exc
+    _add_event(
+        finding,
+        event="retest_requested",
+        actor=actor,
+        from_status=finding.status,
+        to_status=finding.status,
+        note=f"Retest run {run.id} scheduled with {tool} on {target}.",
+        details={"run_id": run.id, "tool": tool, "target": target},
+    )
+    finding.updated_at = utcnow()
+    db.commit()
+    db.refresh(finding)
+    return run

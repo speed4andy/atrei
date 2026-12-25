@@ -26,9 +26,10 @@ from atrei.api.schemas import (
     ReportCreate,
     ReportList,
     ReportOut,
+    RunDetailOut,
     _iso_utc,
 )
-from atrei.db.models import Evidence, Finding, Report
+from atrei.db.models import Evidence, Finding, Report, Run
 from atrei.findings.rules import (
     EVIDENCE_KINDS,
     FINDING_SEVERITIES,
@@ -51,6 +52,7 @@ from atrei.services.findings import (
     counts_for_engagement,
     create_or_update_finding,
     cwe_label,
+    request_retest,
     set_finding_status,
 )
 from atrei.services.reports import (
@@ -466,6 +468,58 @@ def update_finding_status_endpoint(
         )
     db.expire_all()
     return _finding_detail(_get_finding(db, finding.id))
+
+
+@findings_router.post(
+    "/{finding_id}/retest", response_model=RunDetailOut, status_code=status.HTTP_201_CREATED
+)
+def retest_finding_endpoint(
+    finding_id: str,
+    request: Request,
+    db: DbSession,
+    auth: CurrentAuth,
+    audit: AuditDep,
+) -> RunDetailOut:
+    """Schedule a scoped sandbox run re-executing the finding's source tool on its asset."""
+    finding = _get_finding(db, finding_id)
+    manager = request.app.state.runs
+    try:
+        preflight_error = manager.preflight()
+    except Exception as exc:
+        preflight_error = str(exc)
+    if preflight_error:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=preflight_error)
+    try:
+        run = request_retest(
+            db,
+            finding,
+            policy_engine=request.app.state.policy_engine,
+            actor=auth.user.username,
+            max_tasks=request.app.state.settings.run_max_tasks,
+        )
+    except FindingConflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except FindingValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    run_id = run.id
+    audit.record(
+        auth.user.username,
+        "finding.retest_requested",
+        subject=finding_id,
+        details={
+            "run_id": run_id,
+            "tool": finding.source_tool,
+            "asset": finding.asset,
+        },
+    )
+    manager.submit(run_id)
+    db.expire_all()
+    refreshed = db.get(Run, run_id)
+    if refreshed is None:  # pragma: no cover - defensive
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    return RunDetailOut.model_validate(refreshed)
 
 
 # --------------------------------------------------------------------------- reports

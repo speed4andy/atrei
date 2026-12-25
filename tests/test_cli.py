@@ -989,3 +989,85 @@ def test_agent_and_approvals_cli(cli_env: Path, monkeypatch: pytest.MonkeyPatch)
     } <= set(events)
     assert finished and finished[-1].details["status"] == "cancelled"
     assert approval_run_id and run_id
+
+
+def test_coverage_and_oast_cli(cli_env: Path) -> None:
+    from sqlalchemy import select
+
+    from atrei.db.models import AuditLog
+    from atrei.db.session import create_db_engine, make_session_factory
+
+    engagement_id = _seed_engagement(cli_env)
+    spec = cli_env.parent / "openapi.yaml"
+    spec.write_text(
+        "openapi: 3.0.3\n"
+        "paths:\n"
+        "  /:\n"
+        "    get:\n"
+        "      summary: Home\n"
+        "  /admin:\n"
+        "    post:\n"
+        "      summary: Admin\n",
+        encoding="utf-8",
+    )
+    imported = invoke("coverage", "import", engagement_id, "--file", str(spec))
+    assert imported.exit_code == 0, imported.output
+    assert "Imported 2 new endpoint" in imported.output
+    again = invoke("coverage", "import", engagement_id, "--file", str(spec))
+    assert again.exit_code == 0 and "Imported 0 new" in again.output
+    assert (
+        invoke(
+            "coverage", "import", engagement_id, "--file", str(cli_env.parent / "missing.yaml")
+        ).exit_code
+        == 2
+    )
+    bad = cli_env.parent / "bad.yaml"
+    bad.write_text("not: [valid", encoding="utf-8")
+    assert invoke("coverage", "import", engagement_id, "--file", str(bad)).exit_code == 2
+    assert invoke("coverage", "import", "missing-engagement", "--file", str(spec)).exit_code == 1
+
+    shown = invoke("coverage", "show", engagement_id, "--json")
+    assert shown.exit_code == 0, shown.output
+    payload = json.loads(shown.output)
+    assert payload["totals"]["endpoints_total"] == 2
+    assert payload["totals"]["tested"] == 0 and payload["totals"]["gaps"] == 2
+    assert {(entry["method"], entry["path"]) for entry in payload["entries"]} == {
+        ("GET", "/"),
+        ("POST", "/admin"),
+    }
+    gaps = invoke("coverage", "show", engagement_id, "--gaps")
+    assert gaps.exit_code == 0 and "GAP" in gaps.output and "/admin" in gaps.output
+    human = invoke("coverage", "show", engagement_id)
+    assert (
+        human.exit_code == 0
+        and "Coverage" in human.output
+        and "0/2 endpoints tested" in human.output
+    )
+    assert invoke("coverage", "show", "missing-engagement").exit_code == 1
+
+    created = invoke(
+        "oast", "create", engagement_id, "--description", "SSRF probe", "--ttl-hours", "12"
+    )
+    assert created.exit_code == 0, created.output
+    token_line = next(line for line in created.output.splitlines() if "OAST token created:" in line)
+    token = token_line.split("OAST token created:")[1].strip()
+    assert token.startswith("atrei") and len(token) == 25
+    assert "callback" in created.output
+    assert invoke("oast", "create", "missing-engagement").exit_code == 1
+
+    listed = invoke("oast", "list", engagement_id, "--json")
+    assert listed.exit_code == 0, listed.output
+    items = json.loads(listed.output)
+    assert len(items) == 1
+    assert items[0]["token"] == token and items[0]["callback_count"] == 0
+    assert items[0]["expired"] is False and items[0]["description"] == "SSRF probe"
+    human_list = invoke("oast", "list", engagement_id)
+    assert human_list.exit_code == 0 and token in human_list.output
+    assert invoke("oast", "list", "missing-engagement").exit_code == 1
+
+    engine = create_db_engine(f"sqlite:///{cli_env / 'atrei.db'}")
+    factory = make_session_factory(engine)
+    with factory() as session:
+        events = [event.event for event in session.scalars(select(AuditLog)).all()]
+    engine.dispose()
+    assert "coverage.spec_imported" in events and "oast_token.created" in events

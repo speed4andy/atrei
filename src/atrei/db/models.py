@@ -470,3 +470,48 @@ class AgentEvent(Base):
     details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
 
     agent_run: Mapped[AgentRun] = relationship(back_populates="events")
+
+
+class ApiEndpoint(Base):
+    """Endpoint imported from an operator-supplied OpenAPI document (coverage ledger)."""
+
+    __tablename__ = "api_endpoints"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    engagement_id: Mapped[str] = mapped_column(
+        ForeignKey("engagements.id", ondelete="CASCADE"), index=True
+    )
+    method: Mapped[str] = mapped_column(String(8), default="GET")
+    path: Mapped[str] = mapped_column(String(512), default="/")
+    operation_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    summary: Mapped[str] = mapped_column(String(512), default="")
+    auth_required: Mapped[bool] = mapped_column(Boolean, default=False)
+    parameters: Mapped[list[str]] = mapped_column(JSON, default=list)
+    source: Mapped[str] = mapped_column(String(16), default="openapi")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "engagement_id", "method", "path", name="uq_api_endpoints_eng_method_path"
+        ),
+    )
+
+
+class OastToken(Base):
+    """Out-of-band interaction token with bounded callback history and linked evidence."""
+
+    __tablename__ = "oast_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    engagement_id: Mapped[str] = mapped_column(
+        ForeignKey("engagements.id", ondelete="CASCADE"), index=True
+    )
+    token: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    description: Mapped[str] = mapped_column(String(300), default="")
+    created_by: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    callback_count: Mapped[int] = mapped_column(Integer, default=0)
+    first_callback_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_callback_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    callbacks: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)

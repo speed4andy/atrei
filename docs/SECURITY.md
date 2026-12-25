@@ -3,7 +3,7 @@
 This document explains how to run ATREI safely and what to do when something looks wrong. See
 [THREAT_MODEL.md](THREAT_MODEL.md) for assets, adversaries and control rationale.
 
-## Supported deployment (M0–M3)
+## Supported deployment (M0–M4)
 
 - **Single operator, local machine.** Run `atrei serve` on loopback (`127.0.0.1:8787` by default)
   and open the console in a local browser.
@@ -138,6 +138,29 @@ Docker containers orchestrated by the local ATREI server:
   Provider errors are sanitized (bounded message, no key material).
 - **No LLM profile needed for core safety:** without any enabled profile, agent runs are refused
   with `422`; the deterministic policy engine and manual sandbox runs keep working.
+
+## Coverage ledger, OAST relay and retest (M4)
+
+- **OpenAPI import is offline and bounded.** Specs are parsed locally (JSON/YAML, ≤ 2 MB, ≤ 500
+  operations) with `yaml.safe_load`; the server never fetches URLs from a spec. Only method, path,
+  operation id, summary, parameter names and an auth flag are stored — never sample secrets or
+  examples from the document. Import is audited (`coverage.spec_imported`).
+- **OAST relay is public by design and input-only.** `/api/v1/oast/callback/<token>` requires no
+  session (and is CSRF-exempt so callbacks carrying cookies still work), therefore it accepts only
+  a bounded amount of untrusted data: a fixed header subset (user-agent, referer, content-type,
+  host, x-forwarded-for, x-real-ip, cf-connecting-ip) with capped values, query/path/body (≤ 32 KB),
+  remote IP, method and timestamp. Unknown tokens get `404`, expired tokens `410`; the response is
+  only `{"status": ...}` and never exposes evidence ids or token metadata. Everything is written
+  as redacted content-addressed `oast_callback` evidence; callback history per token is capped at
+  25 entries. Tokens are random (80 bits of entropy) and scoped to one engagement; creation is
+  audited. Keep the API on loopback: if a target needs an internet-reachable listener, put your
+  own relay/tunnel in front of the callback URL and rate-limit it there.
+- **Retest stays inside the sandbox policy.** A retest schedules a normal recon run through
+  planning/policy (active engagement and validity window, allowed tools, scope, rate limit); it
+  cannot bypass `ASK`/`DENY` rules. Findings without a sandbox source tool are refused (`409`), and
+  runtime preflight blocks retests when Docker/images are unavailable (`503`). Retest requests are
+  audited (`finding.retest_requested`); re-observation reopens only `fixed` findings — operator
+  triage `false_positive` and `accepted_risk` are never overridden.
 
 ## Authorization requirement
 

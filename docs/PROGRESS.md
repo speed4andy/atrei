@@ -383,3 +383,19 @@
   for authorized web & network security assessments, followed by a concrete "What it does"
   list (recon & checks, AI agent with policy/approvals/budgets, evidence-first findings,
   coverage/OAST/retest, reports/exports, local-first console & CLI, no lab mode).
+
+## 2026-12-25 — Distribution: self-contained wheels, GHCR images, launch kit
+
+- `scripts/prepare-package.sh` bundles `web/dist` as `atrei/webui` and the Docker build
+  context (Dockerfiles, worker files, nuclei templates, metadata) as `atrei/runtime_assets`
+  before `uv build`; `runtime.docker.build_images` materialises a temporary build context
+  from those assets + installed package when no git checkout exists. Verified from a clean
+  venv: `atrei serve` finds the bundled console and `atrei runtime build` builds both
+  images from the wheel outside the repository.
+- GHCR workflow builds multi-arch (`linux/amd64` + `linux/arm64`) runtime images and pushes
+  `ghcr.io/speed4andy/atrei/{worker,gateway}:1.0.0` and `:latest`; verified with an anonymous
+  manifest check and a local pull on arm64.
+- PyPI workflow (`publish-pypi.yml`) prepared for trusted publishing; publishing awaits the
+  pending trusted publisher configuration on PyPI (project `atrei`).
+- `docs/LAUNCH.md` contains launch texts for X, LinkedIn, Reddit, Hacker News and Czech
+  channels; README quick start documents source install and prebuilt GHCR images.

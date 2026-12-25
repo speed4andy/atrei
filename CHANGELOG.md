@@ -20,6 +20,18 @@ below for detailed change lists) plus the M6 hardening work:
 - Version bumped to 1.0.0 across the package, CLI, API and web console.
 - Final documentation for 1.0 (README, roadmap, security model, ADR 0001–0008).
 
+### Distribution
+
+- Self-contained wheel/sdist: the built web console (`atrei/webui`) and runtime Dockerfiles
+  (`atrei/runtime_assets`) are bundled by `scripts/prepare-package.sh`, so `atrei serve` and
+  `atrei runtime build` work from an installed package without a git checkout; `build_images`
+  assembles a temporary build context when no source checkout is present.
+- Multi-arch runtime images published to GHCR: `ghcr.io/speed4andy/atrei/worker:1.0.0` and
+  `ghcr.io/speed4andy/atrei/gateway:1.0.0` (`linux/amd64`, `linux/arm64`).
+- `publish-pypi.yml` workflow for PyPI trusted publishing and `docs/LAUNCH.md` launch kit.
+- CI package job builds the wheel, installs it in a clean environment and smoke-tests the bundled
+  console and runtime assets.
+
 ### Notes
 
 - Release artifacts are unsigned and checksummed; SBOM/dependency scanning and signing remain

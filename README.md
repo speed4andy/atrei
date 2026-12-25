@@ -59,8 +59,10 @@ HTML/JSON report, SARIF, Markdown or JSON.
 
 ## Quick start
 
-Requirements: Python 3.12+ with [uv](https://docs.astral.sh/uv/), Node.js 20.19+ (or 22.12+), and a running
-Docker daemon (Docker Desktop, Colima, …).
+You need a running Docker daemon (Docker Desktop, Colima, …).
+
+**Option A — install from source** (Python 3.12+ with [uv](https://docs.astral.sh/uv/), Node.js
+20.19+ or 22.12+):
 
 ```bash
 git clone https://github.com/speed4andy/atrei.git && cd atrei
@@ -71,6 +73,22 @@ uv run atrei runtime status     # Docker + images + egress network check
 uv run atrei doctor
 uv run atrei serve              # http://127.0.0.1:8787
 ```
+
+**Option B — prebuilt runtime images (GHCR, linux/amd64 + linux/arm64):**
+
+Instead of building the sandbox images locally, pull the published images and point ATREI at
+them:
+
+```bash
+docker pull ghcr.io/speed4andy/atrei/worker:1.0.0
+docker pull ghcr.io/speed4andy/atrei/gateway:1.0.0
+export ATREI_WORKER_IMAGE=ghcr.io/speed4andy/atrei/worker:1.0.0
+export ATREI_GATEWAY_IMAGE=ghcr.io/speed4andy/atrei/gateway:1.0.0
+```
+
+`atrei runtime status`, `atrei doctor` and every run then use these images — no `atrei runtime
+build` needed. Without these variables ATREI uses the local `atrei-worker:local` /
+`atrei-gateway:local` images.
 
 On first start ATREI prints a one-time **setup token** (also stored in `<data_dir>/setup_token`,
 mode `0600`). Open the console, enter the token and create the local admin account. Data lives in

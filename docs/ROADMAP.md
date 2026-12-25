@@ -240,10 +240,10 @@ findings in a scoped way.
 
 ## M7 — Publication (prepared; awaiting GitHub authentication)
 
-- [x] Final English README in the style of `BaaRai/ARTEX` (centered header with logo, badges,
+- [x] Final English README in the style of `BaaRai/ARTEX` (centered header with badges,
       quick links, how it works with Mermaid diagrams, feature tables, CLI, configuration,
       security model, testing/release, roadmap, documentation links, MIT license).
-- [x] `web/public/logo.svg`, `docs/RELEASE_NOTES_1.0.0.md`, `scripts/publish.sh` (creates
+- [x] `docs/RELEASE_NOTES_1.0.0.md`, `scripts/publish.sh` (creates
       public `speed4andy/atrei`, pushes `main` and tag `v1.0.0`, publishes the release with
       wheel, sdist, web bundle and `SHA256SUMS`).
 - [x] Release artifacts built in `dist/` with checksums; tag `v1.0.0` created locally.

@@ -1,7 +1,5 @@
 <div align="center">
 
-<img src="web/public/logo.svg" width="84" alt="ATREI logo" />
-
 # ATREI
 
 **Safe-by-default autonomous security assessment that keeps its receipts.**

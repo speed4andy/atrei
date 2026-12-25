@@ -336,8 +336,8 @@
 
 ## 2026-12-25 — M7 prepared (publication pending)
 
-- Final English README (ARTEX-style), `web/public/logo.svg`, `docs/RELEASE_NOTES_1.0.0.md`
-  and `scripts/publish.sh` added; release artifacts rebuilt in `dist/` with `SHA256SUMS` and
+- Final English README (ARTEX-style), `docs/RELEASE_NOTES_1.0.0.md` and `scripts/publish.sh`
+  added; release artifacts rebuilt in `dist/` with `SHA256SUMS` and
   tag `v1.0.0` moved to the final commit.
 - Publication to GitHub (`speed4andy/atrei`) is blocked on authentication in this environment:
   `gh` 2.108.0 is installed, `gh auth status` reports no login, no `GH_TOKEN`/`GITHUB_TOKEN`

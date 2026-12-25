@@ -2,7 +2,7 @@
 
 # ATREI
 
-**Safe-by-default autonomous security assessment that keeps its receipts.**
+**Autonomous security assessment — governed by code, backed by proof.**
 
 Plan authorized assessments, run real tools only inside a hardened sandbox behind a scope-aware
 egress gateway, and tie every finding to redacted, hash-verified evidence.

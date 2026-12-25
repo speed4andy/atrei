@@ -368,3 +368,8 @@
   1.0 while other SQLAlchemy URLs need their own driver and are outside the 1.0 test matrix;
   Node requirement is 20.19+ / 22.12+ (Vite 8) and the test count is 475 unit/API/CLI tests
   (484 collected with Docker E2E). Packaging classifier updated to Production/Stable.
+
+## 2026-12-25 — Own tagline
+
+- Replaced the ARTEX-derived tagline with ATREI's own: "Autonomous security assessment —
+  governed by code, backed by proof." (README and release notes).

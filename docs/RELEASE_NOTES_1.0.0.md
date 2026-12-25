@@ -1,6 +1,6 @@
 # ATREI 1.0.0
 
-**Safe-by-default autonomous security assessment. It keeps its receipts.**
+**Autonomous security assessment — governed by code, backed by proof.**
 
 ATREI is a local-first platform (FastAPI + React + CLI) that plans authorized security
 assessments, executes tools only inside a hardened sandbox behind a scope-enforcing egress

@@ -194,6 +194,17 @@ def client(e2e_workdir: Path, lab: dict[str, Any]) -> Iterator[TestClient]:
         assert setup.status_code == 201, setup.text
         test_client.headers.update({CSRF_HEADER: setup.json()["csrf_token"]})
         yield test_client
+    # Diagnostic output printed when the suite fails (e.g. in CI): non-allow egress decisions.
+    runs_dir = app.state.settings.runs_dir
+    for log_file in sorted(runs_dir.glob("*/gateway/egress.jsonl")):
+        for line in log_file.read_text(encoding="utf-8").splitlines():
+            if (
+                '"decision":"deny"' in line
+                or "502" in line
+                or "_failed" in line
+                or "unreachable" in line
+            ):
+                print(f"E2E-EGRESS {log_file.parent.parent.name[:8]}: {line[:400]}")
 
 
 @pytest.fixture(scope="module")

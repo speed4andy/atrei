@@ -153,6 +153,31 @@ def lab(e2e_workdir: Path) -> Iterator[dict[str, Any]]:
         template = f'{{{{(index .NetworkSettings.Networks "{EGRESS_NETWORK}").IPAddress}}}}'
         ip = _docker("inspect", "-f", template, name).stdout.strip()
         assert ip and ip[0].isdigit(), f"unexpected lab IP: {ip!r}"
+        # Sanity probe from a separate container on the egress network (CI diagnostics).
+        probe = _docker(
+            "run",
+            "--rm",
+            "--network",
+            EGRESS_NETWORK,
+            "python:3.12-slim",
+            "python",
+            "-c",
+            (
+                "import sys, urllib.request\n"
+                "try:\n"
+                f"    r = urllib.request.urlopen('http://{ip}:{LAB_PORT}/', timeout=10)\n"
+                "    print('E2E-PROBE status=%d body=%d' % (r.status, len(r.read())))\n"
+                "except Exception as exc:\n"
+                "    print('E2E-PROBE FAILED %s: %s' % (type(exc).__name__, exc))\n"
+                "    sys.exit(1)\n"
+            ),
+            check=False,
+            timeout=60.0,
+        )
+        print(
+            f"E2E-PROBE rc={probe.returncode} out={probe.stdout.strip()[-300:]} "
+            f"err={probe.stderr.strip()[-300:]}"
+        )
         yield {
             "name": name,
             "ip": ip,
@@ -160,6 +185,20 @@ def lab(e2e_workdir: Path) -> Iterator[dict[str, Any]]:
             "name_ip": ip,
         }
     finally:
+        state = _docker(
+            "inspect",
+            "-f",
+            "{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} "
+            "err={{.State.Error}}",
+            name,
+            check=False,
+        )
+        tail = log_path.read_text(encoding="utf-8").splitlines()[-5:] if log_path.is_file() else []
+        logs = _docker("logs", "--tail", "30", name, check=False)
+        print(
+            f"E2E-LAB state={state.stdout.strip()} entries={len(tail)} last={tail} "
+            f"logs_out={logs.stdout.strip()[-1500:]} logs_err={logs.stderr.strip()[-2500:]}"
+        )
         _docker("rm", "-f", name, check=False)
 
 

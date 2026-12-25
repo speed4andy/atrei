@@ -104,6 +104,11 @@ def lab(e2e_workdir: Path) -> Iterator[dict[str, Any]]:
     log_dir.mkdir()
     log_path = log_dir / "requests.jsonl"
     log_path.touch()
+    # The lab runs as root in the container; under rootless or userns-remapped Docker (e.g. the
+    # GitHub Actions runner) that UID cannot write into a 0700 directory owned by the host user.
+    # Only the mounted log directory/file are made writable; nothing else is exposed.
+    log_dir.chmod(0o777)
+    log_path.chmod(0o666)
     name = f"atrei-e2e-lab-{uuid.uuid4().hex[:8]}"
     _docker(
         "run",

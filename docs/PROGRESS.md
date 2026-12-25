@@ -344,3 +344,13 @@
   is set, no git credential/SSH key for github.com is present, and the repository does not
   exist yet (GitHub API returns 404 for `speed4andy/atrei`; the user `speed4andy` exists).
 - To finish: run `gh auth login` (or export `GH_TOKEN`) and execute `./scripts/publish.sh`.
+
+## 2026-12-25 — M7 complete (published)
+
+- Published publicly at <https://github.com/speed4andy/atrei> (default branch `main`) and
+  release <https://github.com/speed4andy/atrei/releases/tag/v1.0.0> with assets
+  `atrei-1.0.0-py3-none-any.whl`, `atrei-1.0.0.tar.gz`, `atrei-web-1.0.0.tar.gz` and
+  `SHA256SUMS`.
+- GitHub CLI authenticated as `speed4andy` via device flow (`repo,workflow` scopes) and the
+  repo-local git credential helper (`!gh auth git-credential`); `scripts/publish.sh` fixed to
+  avoid a duplicate `origin` remote when creating the repository.

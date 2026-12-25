@@ -394,7 +394,7 @@ cd web && npm test && npm run build
 | M4 | Coverage ledger, OAST correlation, retest workflow | ✅ |
 | M5 | Skills pack, engagement memory, notifications, exports | ✅ |
 | M6 | Hardening, security self-test, release 1.0.0 | ✅ |
-| M7 | GitHub publication, release tag `v1.0.0`, release assets | 🚧 |
+| M7 | GitHub publication, release tag `v1.0.0`, release assets | ✅ |
 
 Post-1.0 candidates: safe read-only `sqlmap` detection modes, TLS certificate inspection, OAST UI,
 memory/notification console panels, signed releases and SBOM automation.

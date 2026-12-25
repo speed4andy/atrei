@@ -44,4 +44,7 @@ else
     "dist/atrei-web-${VERSION}.tar.gz" "dist/SHA256SUMS" --repo "${REPO}" \
     --title "ATREI ${VERSION}" --notes-file "docs/RELEASE_NOTES_${VERSION}.md"
 fi
+# Keep the release title and notes in sync with docs/RELEASE_NOTES_<version>.md on every publish.
+gh release edit "${TAG}" --repo "${REPO}" --title "ATREI ${VERSION}" \
+  --notes-file "docs/RELEASE_NOTES_${VERSION}.md"
 echo "Published: https://github.com/${REPO} (release ${TAG})"

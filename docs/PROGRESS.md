@@ -373,3 +373,6 @@
 
 - Replaced the ARTEX-derived tagline with ATREI's own: "Autonomous security assessment —
   governed by code, backed by proof." (README and release notes).
+- `scripts/publish.sh` now also runs `gh release edit` so the release title and notes stay in
+  sync with `docs/RELEASE_NOTES_<version>.md` on republish (the existing-release branch
+  previously only re-uploaded assets).

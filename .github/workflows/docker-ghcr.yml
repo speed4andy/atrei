@@ -31,7 +31,8 @@ jobs:
         run: |
           set -euo pipefail
           for name in worker gateway; do
-            image="ghcr.io/speed4andy/atrei-${name}"
+            # GITHUB_TOKEN may publish packages under the repository namespace only.
+            image="ghcr.io/speed4andy/atrei/${name}"
             echo "Building ${image}:${VERSION}"
             docker build -f "docker/${name}/Dockerfile" -t "${image}:${VERSION}" -t "${image}:latest" .
             docker push "${image}:${VERSION}"

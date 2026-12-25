@@ -403,6 +403,203 @@ export interface ReportList {
   total: number;
 }
 
+export type LLMProviderType = "mock" | "openai" | "anthropic" | "openai_compatible" | "ollama";
+
+export interface LLMProfile {
+  id: string;
+  name: string;
+  provider: LLMProviderType | string;
+  model: string;
+  base_url: string | null;
+  has_api_key: boolean;
+  api_key_hint: string | null;
+  input_cost_per_1k: number;
+  output_cost_per_1k: number;
+  max_output_tokens: number;
+  temperature: number;
+  timeout_seconds: number;
+  priority: number;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LLMProfileList {
+  items: LLMProfile[];
+  total: number;
+}
+
+export interface LLMProfileCreate {
+  name: string;
+  provider: LLMProviderType | string;
+  model: string;
+  base_url?: string | null;
+  api_key?: string | null;
+  priority?: number;
+  input_cost_per_1k?: number;
+  output_cost_per_1k?: number;
+  enabled?: boolean;
+}
+
+export type AgentRunStatus =
+  | "queued"
+  | "planning"
+  | "awaiting_approval"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "budget_exhausted";
+
+export type AgentStepStatus =
+  | "pending"
+  | "awaiting_approval"
+  | "approved"
+  | "denied"
+  | "running"
+  | "done"
+  | "failed"
+  | "skipped";
+
+export interface AgentBudget {
+  max_tokens: number;
+  max_cost_usd: number;
+  max_wall_seconds: number;
+  max_tool_calls: number;
+  max_steps: number;
+}
+
+export interface AgentUsage {
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  llm_calls: number;
+  tool_calls: number;
+  steps_total: number;
+  steps_executed: number;
+  steps_failed: number;
+  steps_denied: number;
+  steps_skipped?: number;
+  elapsed_ms: number;
+}
+
+export interface AgentPlanStep {
+  tool: string;
+  target: string;
+  rationale?: string;
+}
+
+export interface AgentPlan {
+  summary: string;
+  steps: AgentPlanStep[];
+  proposed?: number;
+  planner_profile?: string;
+  model?: string;
+}
+
+export interface AgentStep {
+  id: string;
+  position: number;
+  tool: string;
+  target: string;
+  action_class: string;
+  rationale: string;
+  status: AgentStepStatus;
+  decision_verdict: "allow" | "ask" | "deny" | string;
+  decision_rule: string;
+  decision_reason: string;
+  approval_required: boolean;
+  run_id: string | null;
+  task_id: string | null;
+  summary: Record<string, unknown>;
+  error: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface AgentApproval {
+  id: string;
+  agent_run_id: string;
+  step_id: string;
+  engagement_id: string;
+  status: "pending" | "approved" | "denied" | "expired";
+  action: {
+    tool?: string;
+    target?: string;
+    action_class?: string;
+    step_position?: number;
+    [key: string]: unknown;
+  };
+  rationale: string;
+  requested_at: string;
+  expires_at: string;
+  decided_at: string | null;
+  decided_by: string | null;
+  note: string;
+}
+
+export interface AgentApprovalList {
+  items: AgentApproval[];
+  total: number;
+}
+
+export interface AgentEvent {
+  id: number;
+  ts: string;
+  kind: string;
+  message: string;
+  details: Record<string, unknown>;
+}
+
+export interface AgentResult {
+  summary?: string;
+  reporter_profile?: string;
+  reporter_model?: string;
+  statistics?: Record<string, number>;
+  generated_at?: string;
+}
+
+export interface AgentRun {
+  id: string;
+  engagement_id: string;
+  goal: string;
+  status: AgentRunStatus;
+  planner_profile: string | null;
+  worker_profile: string | null;
+  reporter_profile: string | null;
+  budget: AgentBudget;
+  usage: AgentUsage;
+  plan: AgentPlan | null;
+  result: AgentResult | null;
+  error: string | null;
+  cancel_requested: boolean;
+  created_by: string;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface AgentRunDetail extends AgentRun {
+  steps: AgentStep[];
+  approvals: AgentApproval[];
+  events: AgentEvent[];
+}
+
+export interface AgentRunList {
+  items: AgentRun[];
+  total: number;
+}
+
+export interface AgentRunCreate {
+  engagement_id: string;
+  goal: string;
+  planner_profile?: string;
+  reporter_profile?: string;
+  budget?: Partial<AgentBudget>;
+}
+
 export interface DashboardSummary {
   engagements_total: number;
   engagements_by_status: Partial<Record<EngagementStatus, number>>;

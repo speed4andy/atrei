@@ -3,6 +3,40 @@
 All notable changes to ATREI are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses semantic versioning.
 
+## [Unreleased] — M3
+
+### Added
+
+- Agent runtime (`agent/`, `services/agents.py`): goal-driven state machine
+  `queued → planning → [awaiting_approval] → running → reporter → terminal`, strict JSON plan
+  parsing, catalog validation, target normalization, deterministic policy evaluation per step,
+  `DENY` recorded/never executed, sandboxed step execution through `RunManager` (one internal run
+  per step, linked via `agent_steps.run_id/task_id`), append-only timeline (`agent_events`) and
+  deterministic fallback reporter summary.
+- Approval queue: `agent_approvals` for `ASK` steps with exact action, rationale and expiry
+  (min(24 h, engagement validity)); the run waits in `awaiting_approval` before executing anything;
+  approve/deny via API/CLI/console is audited and appended to the timeline; `run_tasks.approval_granted`
+  allows only the exact operator-approved `ASK` verdict at runtime.
+- LLM layer (`llm/`): OpenAI, Anthropic, OpenAI-compatible, Ollama and offline mock providers;
+  Fernet-encrypted API keys at rest (`<data_dir>/llm.key`, `0600`); `LLMRouter` with named-first
+  failover and round-robin rotation; per-attempt timeline records without secrets; profile CRUD
+  (`llm_profiles`) exposing only `has_api_key` and a 4-character hint.
+- Fail-closed budgets on by default: tokens, cost USD (profile pricing), wall clock, tool calls and
+  plan size; exhaustion → `budget_exhausted`.
+- DB migration `0004_m3_agent_runtime` (`llm_profiles`, `agent_runs`, `agent_steps`,
+  `agent_approvals`, `agent_events`, `run_tasks.approval_granted`).
+- API: `/api/v1/llm/profiles` (CRUD), `/api/v1/agent-runs` (create/list/detail/cancel),
+  `/api/v1/approvals` (list/get/decision); audit events `llm_profile.created/updated/deleted`,
+  `agent_run.created/cancel_requested/started/finished`, `approval.approved/denied`.
+- CLI: `atrei llm list|add|remove` (`--api-key-env`), `atrei agent start|list|show|cancel`,
+  `atrei approvals list|approve|deny`; CLI waits for approval pause or terminal state.
+- Console: **Agent** page (LLM profile manager, new-run form with engagement, planner/reporter
+  profile, goal and budgets, run list with polling, detail with usage-vs-budget cards, pending
+  approval cards with approve/deny and note, plan steps table with verdicts/status/linked run,
+  reporter summary, timeline, cancel) and navigation entry; Czech + English strings.
+- Tests: LLM providers/router/SecretBox/profile service, agent manager, agent/approval API, CLI,
+  Docker E2E for agent runs (mock LLM, approval flow), Vitest Agent page tests; ADR 0006 and docs.
+
 ## [Unreleased] — M2
 
 ### Added

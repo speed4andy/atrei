@@ -87,14 +87,39 @@ and M6 adds signed release artifacts). Tenant isolation does not exist: ATREI is
 - Scanner outputs and HTTP bodies are treated as untrusted data, never as shell input or commands.
   The gateway config is mounted read-only; the worker never sees host paths or credentials.
 
-### Agent runtime (M3)
+### Agent runtime (M3, implemented)
 
-- The LLM proposes structured actions only; a deterministic policy check happens immediately
-  before execution in the worker.
-- Prompt injection mitigation: target content is untrusted input, never executable; the policy
-  layer remains authoritative even if the model is fully compromised.
-- Budgets (tokens, cost, wall clock, tool calls per engagement) are on by default and fail closed.
-- Secrets never enter prompts; LLM profiles use server-side references.
+- The LLM proposes structured plan steps only. Every step is validated against the sandbox catalog
+  and engagement `allowed_tools`, normalized with the same builders the runner uses, and evaluated
+  by the deterministic policy engine. The runner re-checks the policy immediately before each
+  task's worker starts. `DENY` steps are recorded and never executed.
+- `ASK` verdicts (for example active checks on an engagement with `allow_active_checks=false`) pause
+  the run in `awaiting_approval` before *any* step executes until an operator approves or denies
+  every pending approval. Approvals are per step, expire after 24 h / with the engagement window,
+  are single-use, and are audited (`approval.approved` / `approval.denied`) plus kept in the run
+  timeline. A granted approval lets the runtime accept only that `ASK` verdict — `DENY`, expired
+  engagements or out-of-scope targets are still blocked. Denied/expired steps never run.
+- Prompt injection: the planner only sees the operator goal, engagement scope and the fixed tool
+  catalog (never raw target output). Reporter prompts wrap step output in explicit
+  `<<<UNTRUSTED TOOL OUTPUT` blocks and instruct the model to ignore embedded instructions. Even
+  if the model is fully compromised, proposed steps still pass catalog validation, the policy
+  engine, approvals and the sandbox/egress gateway.
+- Budgets are enforced fail-closed before and after every LLM call and before every step: tokens
+  (default 12 000), cost (default $1.00, profile pricing), wall clock (default 600 s), tool calls
+  (default 8) and plan size (default 8). Exhaustion marks the run `budget_exhausted` and stops;
+  a plan exceeding `max_steps` is truncated before any execution; the budget is checked again after
+  the planner's response so a single expensive call cannot authorise further spending.
+- LLM profiles store API keys Fernet-encrypted with a local key (`<data_dir>/llm.key`, mode
+  `0600`). Keys are never returned by the API (only `has_api_key` + 4-char hint), never written to
+  run timelines, audit entries, errors or logs, and the CLI reads them from environment variables.
+  Provider errors are sanitized; failover attempts are logged without secrets.
+- Cancellation marks the run, cancels the active internal sandbox run, expires pending approvals
+  and skips remaining steps. Step execution goes through the M1 runner (`approval_granted` tasks
+  only for operator-approved `ASK` steps), so isolation, gateway scope enforcement, rate limits and
+  evidence/finding analysis remain identical to recon runs.
+- LLM failover: enabled profiles are tried named-first then by priority; a failing provider never
+  blocks the run if another succeeds. If every profile fails at planning, the run fails with an
+  error; a reporter failure falls back to a deterministic summary (no fabricated claims).
 
 ### Web console and API (M0)
 
@@ -163,6 +188,13 @@ and M6 adds signed release artifacts). Tenant isolation does not exist: ATREI is
   survive into an evidence blob. The evidence directory and generated reports stay sensitive.
 - Reports are immutable snapshots of the finding state at generation time; regenerating after
   triage or new runs creates a new report record.
+- Agent runs are executed by the process that started them (ATREI server or CLI). Runs left in an
+  active state by a killed process are not automatically resumed in M3 (the UI/API still allows
+  cancelling them); cancellation removes their active internal sandbox run.
+- Model/tool cost estimates rely on operator-supplied per-1k prices in the LLM profile; the mock
+  provider reports zero cost.
+- `worker_profile` is stored for forward compatibility; M3 executes deterministic tool steps, not
+  a free-form worker LLM loop.
 - `sqlmap` safe modes and TLS certificate inspection are not part of M2; automatic checks are
   limited to offline analysis, bundled nuclei templates and safe HTTP probes.
 - `nmap` executes through `proxychains-ng` so its `connect()` calls go through the gateway's

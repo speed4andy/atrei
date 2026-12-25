@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -15,16 +16,26 @@ from typing import Annotated, Any
 import typer
 import uvicorn
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, selectinload, sessionmaker
 
 from atrei import __version__
+from atrei.agent import AgentManager
 from atrei.api.app import create_app, is_loopback_host
 from atrei.audit import AuditService
 from atrei.config import Settings, get_settings
 from atrei.db.migrate import run_migrations
-from atrei.db.models import Evidence, Finding, Report, Run, User
+from atrei.db.models import (
+    AgentApproval,
+    AgentRun,
+    Evidence,
+    Finding,
+    Report,
+    Run,
+    User,
+)
 from atrei.db.session import create_db_engine, make_session_factory
 from atrei.findings.rules import FINDING_SEVERITIES, FINDING_STATUSES
+from atrei.llm import LLMRouter, SecretBox
 from atrei.policy.classify import classify_shell
 from atrei.policy.engine import PolicyEngine
 from atrei.policy.models import Action, ActionClass, PolicyContext, ScopeSpec, Verdict
@@ -37,6 +48,16 @@ from atrei.runtime import (
     remove_containers_for_run,
     runtime_status,
 )
+from atrei.services.agents import (
+    AGENT_STATUSES,
+    TERMINAL_AGENT_STATUSES,
+    AgentConflict,
+    AgentNotFound,
+    AgentValidationError,
+    ApprovalConflict,
+    ApprovalNotFound,
+    create_agent_run,
+)
 from atrei.services.evidence import (
     EvidenceNotFound,
     list_evidence,
@@ -48,6 +69,14 @@ from atrei.services.findings import (
     FindingValidationError,
     cwe_label,
     set_finding_status,
+)
+from atrei.services.llm import (
+    LLMProfileError,
+    create_profile,
+    delete_profile,
+    get_profile_by_name,
+    list_profiles,
+    profile_out,
 )
 from atrei.services.reports import (
     REPORT_FORMATS,
@@ -83,6 +112,9 @@ runs_app = typer.Typer(help="Scoped recon runs executed in sandboxed workers.")
 findings_app = typer.Typer(help="Evidence-backed findings: list, inspect and triage.")
 evidence_app = typer.Typer(help="Content-addressed evidence store.")
 report_app = typer.Typer(help="Czech/English HTML + JSON reports.")
+llm_app = typer.Typer(help="LLM provider profiles (keys encrypted at rest).")
+agent_app = typer.Typer(help="Goal-driven agent runs: plan, approve, execute, report.")
+approvals_app = typer.Typer(help="Operator approval queue for ASK-level agent steps.")
 app.add_typer(policy_app, name="policy")
 app.add_typer(db_app, name="db")
 app.add_typer(runtime_app, name="runtime")
@@ -90,6 +122,9 @@ app.add_typer(runs_app, name="runs")
 app.add_typer(findings_app, name="findings")
 app.add_typer(evidence_app, name="evidence")
 app.add_typer(report_app, name="report")
+app.add_typer(llm_app, name="llm")
+app.add_typer(agent_app, name="agent")
+app.add_typer(approvals_app, name="approvals")
 
 
 def _version_callback(value: bool) -> None:
@@ -1081,6 +1116,561 @@ def report_download(
         typer.secho(f"Saved {format} report to {output}", fg="green")
     else:
         typer.echo(data.decode("utf-8", errors="replace"), nl=False)
+
+
+# --------------------------------------------------------------------------- llm + agent
+
+
+def _build_agent_manager(
+    settings: Settings,
+    session_factory: sessionmaker[Session],
+    audit: AuditService,
+    run_manager: RunManager,
+) -> AgentManager:
+    secret_box = SecretBox.from_key_file(settings.data_dir / "llm.key")
+    router = LLMRouter(session_factory, secret_box)
+    return AgentManager(
+        settings,
+        session_factory,
+        audit,
+        PolicyEngine(),
+        run_manager,
+        router,
+    )
+
+
+def _agent_context() -> tuple[Settings, sessionmaker[Session], AuditService, AgentManager]:
+    settings, session_factory, audit = _storage_context()
+    run_manager = RunManager(settings, session_factory, audit, policy_engine=PolicyEngine())
+    manager = _build_agent_manager(settings, session_factory, audit, run_manager)
+    return settings, session_factory, audit, manager
+
+
+def _agent_dict(run: AgentRun, *, detail: bool = False) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "id": run.id,
+        "engagement_id": run.engagement_id,
+        "goal": run.goal,
+        "status": run.status,
+        "planner_profile": run.planner_profile,
+        "reporter_profile": run.reporter_profile,
+        "budget": dict(run.budget or {}),
+        "usage": dict(run.usage or {}),
+        "result": dict(run.result) if run.result else None,
+        "error": run.error,
+        "cancel_requested": run.cancel_requested,
+        "created_by": run.created_by,
+        "created_at": run.created_at.isoformat() if run.created_at else None,
+        "started_at": run.started_at.isoformat() if run.started_at else None,
+        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+    }
+    if detail:
+        payload["plan"] = dict(run.plan) if run.plan else None
+        payload["steps"] = [
+            {
+                "id": step.id,
+                "position": step.position,
+                "tool": step.tool,
+                "target": step.target,
+                "status": step.status,
+                "decision_verdict": step.decision_verdict,
+                "decision_rule": step.decision_rule,
+                "decision_reason": step.decision_reason,
+                "approval_required": step.approval_required,
+                "run_id": step.run_id,
+                "summary": dict(step.summary or {}),
+                "error": step.error,
+            }
+            for step in run.steps
+        ]
+        payload["approvals"] = [
+            {
+                "id": approval.id,
+                "step_id": approval.step_id,
+                "status": approval.status,
+                "action": dict(approval.action or {}),
+                "decided_by": approval.decided_by,
+                "note": approval.note,
+            }
+            for approval in run.approvals
+        ]
+        payload["events"] = [
+            {
+                "ts": event.ts.isoformat() if event.ts else None,
+                "kind": event.kind,
+                "message": event.message,
+            }
+            for event in run.events
+        ]
+    return payload
+
+
+def _load_agent_run_detail(session: Session, run_id: str) -> AgentRun | None:
+    return session.scalar(
+        select(AgentRun)
+        .where(AgentRun.id == run_id)
+        .options(
+            selectinload(AgentRun.steps),
+            selectinload(AgentRun.approvals),
+            selectinload(AgentRun.events),
+        )
+    )
+
+
+def _wait_agent_outcome(
+    manager: AgentManager, session_factory: sessionmaker[Session], run_id: str
+) -> AgentRun:
+    """Wait until the run is awaiting approval or terminal, then return the fresh row."""
+    deadline = time.monotonic() + 900
+    while time.monotonic() < deadline:
+        manager.wait(run_id, timeout=0.5)
+        with session_factory() as session:
+            run = _load_agent_run_detail(session, run_id)
+            if run is None:
+                raise AgentNotFound("Agent run not found")
+            if run.status in TERMINAL_AGENT_STATUSES or run.status == "awaiting_approval":
+                session.expunge_all()
+                return run
+        if not manager._is_thread_alive(run_id):
+            with session_factory() as session:
+                run = _load_agent_run_detail(session, run_id)
+                if run is not None:
+                    session.expunge_all()
+                    return run
+            break
+    raise AgentConflict(f"agent run {run_id} did not reach a waiting/final state in time")
+
+
+@llm_app.command("list")
+def llm_list(
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """List configured LLM profiles (API keys are never printed)."""
+    _settings, session_factory, _audit = _storage_context()
+    with session_factory() as session:
+        items = [profile_out(row) for row in list_profiles(session)]
+    if emit_json:
+        typer.echo(json.dumps(items, indent=2, default=str))
+        return
+    if not items:
+        typer.echo(
+            "No LLM profiles configured. Add one with: "
+            "atrei llm add --name mock --provider mock --model mock-planner"
+        )
+        return
+    for item in items:
+        key = item["api_key_hint"] if item["has_api_key"] else "-"
+        state = "enabled" if item["enabled"] else "disabled"
+        typer.echo(
+            f"{item['name']:<16} {item['provider']:<18} {item['model']:<20} "
+            f"priority={item['priority']:<4} {state:<8} key={key}"
+        )
+
+
+@llm_app.command("add")
+def llm_add(
+    name: Annotated[str, typer.Option("--name", "-n", help="Unique profile name.")],
+    provider: Annotated[
+        str,
+        typer.Option(
+            "--provider", "-p", help="mock, openai, anthropic, openai_compatible, ollama."
+        ),
+    ] = "mock",
+    model: Annotated[str | None, typer.Option("--model", "-m", help="Model name.")] = None,
+    base_url: Annotated[
+        str | None, typer.Option("--base-url", help="API base URL override.")
+    ] = None,
+    api_key_env: Annotated[
+        str | None,
+        typer.Option("--api-key-env", help="Read the API key from this environment variable."),
+    ] = None,
+    priority: Annotated[int, typer.Option("--priority", min=0, max=10000)] = 100,
+    input_cost: Annotated[
+        float, typer.Option("--input-cost", help="USD per 1k input tokens.")
+    ] = 0.0,
+    output_cost: Annotated[
+        float, typer.Option("--output-cost", help="USD per 1k output tokens.")
+    ] = 0.0,
+    timeout: Annotated[float, typer.Option("--timeout", help="Request timeout in seconds.")] = 30.0,
+    disabled: Annotated[
+        bool, typer.Option("--disabled", help="Create the profile disabled.")
+    ] = False,
+) -> None:
+    """Create an LLM profile. API keys are read from an environment variable and encrypted."""
+    settings, session_factory, audit = _storage_context()
+    secret_box = SecretBox.from_key_file(settings.data_dir / "llm.key")
+    api_key: str | None = None
+    if api_key_env:
+        api_key = os.environ.get(api_key_env)
+        if not api_key:
+            typer.secho(f"Environment variable {api_key_env} is not set.", fg="red", err=True)
+            raise typer.Exit(code=2)
+    with session_factory() as session:
+        try:
+            profile = create_profile(
+                session,
+                secret_box=secret_box,
+                name=name,
+                provider=provider,
+                model=model or ("mock-planner" if provider == "mock" else ""),
+                base_url=base_url,
+                api_key=api_key,
+                input_cost_per_1k=input_cost,
+                output_cost_per_1k=output_cost,
+                timeout_seconds=timeout,
+                priority=priority,
+                enabled=not disabled,
+            )
+        except LLMProfileError as exc:
+            typer.secho(str(exc), fg="red", err=True)
+            raise typer.Exit(code=2) from exc
+        profile_id, summary = profile.id, profile_out(profile)
+    audit.record(
+        "cli",
+        "llm_profile.created",
+        subject=profile_id,
+        details={
+            "name": summary["name"],
+            "provider": summary["provider"],
+            "model": summary["model"],
+            "has_api_key": summary["has_api_key"],
+            "priority": summary["priority"],
+            "enabled": summary["enabled"],
+        },
+    )
+    typer.secho(
+        f"[OK  ] LLM profile '{summary['name']}' created "
+        f"({summary['provider']} / {summary['model']}, priority {summary['priority']}).",
+        fg="green",
+    )
+
+
+@llm_app.command("remove")
+def llm_remove(name: Annotated[str, typer.Argument(help="Profile name.")]) -> None:
+    """Delete an LLM profile by name."""
+    _settings, session_factory, audit = _storage_context()
+    with session_factory() as session:
+        profile = get_profile_by_name(session, name)
+        if profile is None:
+            typer.secho(f"LLM profile '{name}' not found.", fg="red", err=True)
+            raise typer.Exit(code=1)
+        profile_id = profile.id
+        details = {"name": profile.name, "provider": profile.provider, "model": profile.model}
+        delete_profile(session, profile)
+    audit.record("cli", "llm_profile.deleted", subject=profile_id, details=details)
+    typer.secho(f"[OK  ] LLM profile '{name}' deleted.", fg="green")
+
+
+@agent_app.command("start")
+def agent_start(
+    engagement_id: Annotated[str, typer.Argument(help="Active engagement id.")],
+    goal: Annotated[str, typer.Option("--goal", "-g", help="What the agent should achieve.")],
+    planner: Annotated[
+        str | None, typer.Option("--planner", help="Planner LLM profile name.")
+    ] = None,
+    reporter: Annotated[
+        str | None, typer.Option("--reporter", help="Reporter LLM profile name.")
+    ] = None,
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """Create and run a goal-driven agent run until it needs approval or finishes."""
+    _settings, session_factory, audit, manager = _agent_context()
+    preflight_error = manager.run_manager.preflight()
+    if preflight_error:
+        typer.secho(preflight_error, fg="red", err=True)
+        raise typer.Exit(code=2)
+    try:
+        with session_factory() as session:
+            run = create_agent_run(
+                session,
+                engagement_id=engagement_id,
+                goal=goal,
+                planner_profile=planner,
+                reporter_profile=reporter,
+                created_by="cli",
+            )
+            run_id = run.id
+            initial = _agent_dict(run, detail=True)
+    except (AgentNotFound, AgentConflict, AgentValidationError) as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(code=2) from exc
+    audit.record(
+        "cli",
+        "agent_run.created",
+        subject=run_id,
+        details={
+            "engagement_id": engagement_id,
+            "goal": goal[:300],
+            "planner_profile": initial["planner_profile"],
+            "budget": initial["budget"],
+        },
+    )
+    manager.submit(run_id)
+    final = _wait_agent_outcome(manager, session_factory, run_id)
+    payload = _agent_dict(final, detail=True)
+    if emit_json:
+        typer.echo(json.dumps(payload, indent=2, default=str))
+    else:
+        typer.secho(f"Agent run {run_id}: {payload['status']}", bold=True)
+        if payload["error"]:
+            typer.secho(f"  error: {payload['error']}", fg="red")
+        for approval in payload["approvals"]:
+            if approval["status"] == "pending":
+                action = approval["action"]
+                typer.secho(
+                    f"  APPROVAL NEEDED {approval['id']}: "
+                    f"{action.get('tool')} -> {action.get('target')}",
+                    fg="yellow",
+                )
+                typer.echo(f"    approve: atrei approvals approve {approval['id']}")
+                typer.echo(f"    deny   : atrei approvals deny {approval['id']}")
+        if payload["result"] and payload["result"].get("summary"):
+            typer.echo(f"  summary: {payload['result']['summary']}")
+    if payload["status"] == "failed" or payload["status"] == "budget_exhausted":
+        raise typer.Exit(code=1)
+
+
+@agent_app.command("list")
+def agent_list(
+    engagement_id: Annotated[
+        str | None, typer.Option("--engagement", "-e", help="Filter by engagement id.")
+    ] = None,
+    status_filter: Annotated[str | None, typer.Option("--status", help="Filter by status.")] = None,
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """List agent runs."""
+    if status_filter is not None and status_filter not in AGENT_STATUSES:
+        typer.secho(f"Unknown status '{status_filter}'.", fg="red", err=True)
+        raise typer.Exit(code=2)
+    _settings, session_factory, _audit = _storage_context()
+    with session_factory() as session:
+        query = select(AgentRun).order_by(AgentRun.created_at.desc(), AgentRun.id.desc()).limit(50)
+        if engagement_id:
+            query = query.where(AgentRun.engagement_id == engagement_id)
+        if status_filter:
+            query = query.where(AgentRun.status == status_filter)
+        items = [_agent_dict(run) for run in session.scalars(query).all()]
+    if emit_json:
+        typer.echo(json.dumps(items, indent=2, default=str))
+        return
+    if not items:
+        typer.echo("No agent runs found.")
+        return
+    for item in items:
+        usage = item["usage"]
+        typer.echo(
+            f"{item['id']}  {item['status']:<17} {item['engagement_id'][:8]}  "
+            f"steps={usage.get('steps_executed', 0)}/{usage.get('steps_total', 0)} "
+            f"tokens={usage.get('total_tokens', 0)}  {item['goal'][:60]}"
+        )
+
+
+@agent_app.command("show")
+def agent_show(
+    agent_run_id: Annotated[str, typer.Argument(help="Agent run id.")],
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """Show an agent run with plan steps, approvals, usage and timeline."""
+    _settings, session_factory, _audit = _storage_context()
+    with session_factory() as session:
+        run = session.get(AgentRun, agent_run_id)
+        if run is None:
+            typer.secho(f"Agent run '{agent_run_id}' not found.", fg="red", err=True)
+            raise typer.Exit(code=1)
+        payload = _agent_dict(run, detail=True)
+    if emit_json:
+        typer.echo(json.dumps(payload, indent=2, default=str))
+        return
+    typer.secho(f"Agent run {payload['id']}  [{payload['status']}]", bold=True)
+    typer.echo(f"  goal       : {payload['goal']}")
+    typer.echo(f"  engagement : {payload['engagement_id']}")
+    typer.echo(
+        "  profiles   : "
+        f"planner={payload['planner_profile']} reporter={payload['reporter_profile']}"
+    )
+    typer.echo(
+        "  budget     : " + ", ".join(f"{key}={value}" for key, value in payload["budget"].items())
+    )
+    usage = payload["usage"]
+    typer.echo(
+        "  usage      : "
+        f"tokens={usage.get('total_tokens', 0)} cost=${usage.get('cost_usd', 0.0):.4f} "
+        f"llm_calls={usage.get('llm_calls', 0)} tool_calls={usage.get('tool_calls', 0)} "
+        f"steps={usage.get('steps_executed', 0)} done / {usage.get('steps_failed', 0)} failed / "
+        f"{usage.get('steps_denied', 0)} denied / {usage.get('steps_skipped', 0)} skipped"
+    )
+    if payload["error"]:
+        typer.secho(f"  error      : {payload['error']}", fg="red")
+    typer.echo("  steps:")
+    for step in payload["steps"]:
+        approved = " [approved]" if step["approval_required"] else ""
+        typer.echo(
+            f"    [{step['position']:>2}] {step['status']:<17} {step['decision_verdict']:<5} "
+            f"{step['tool']:<8} {step['target']}{approved}"
+        )
+        if step["error"]:
+            typer.secho(f"         ! {step['error']}", fg="yellow")
+    pending = [approval for approval in payload["approvals"] if approval["status"] == "pending"]
+    if pending:
+        typer.echo("  pending approvals:")
+        for approval in pending:
+            action = approval["action"]
+            typer.echo(
+                f"    {approval['id']}  {action.get('tool')} -> {action.get('target')}  "
+                f"({approval.get('rationale') or 'no rationale'})"
+            )
+            typer.echo(
+                f"      atrei approvals approve {approval['id']}  |  "
+                f"atrei approvals deny {approval['id']}"
+            )
+    if payload["result"] and payload["result"].get("summary"):
+        typer.echo("  result:")
+        for line in str(payload["result"]["summary"]).splitlines():
+            typer.echo(f"    {line}")
+    typer.echo("  timeline:")
+    for event in payload["events"][-12:]:
+        typer.echo(f"    {event['ts']}  {event['kind']:<20} {event['message'][:90]}")
+
+
+@agent_app.command("cancel")
+def agent_cancel(agent_run_id: Annotated[str, typer.Argument(help="Agent run id.")]) -> None:
+    """Cancel a queued/running/waiting agent run."""
+    _settings, session_factory, audit, manager = _agent_context()
+    try:
+        requested = manager.cancel(agent_run_id)
+    except AgentNotFound as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(code=1) from exc
+    if not requested:
+        typer.secho(f"Agent run '{agent_run_id}' has already finished.", fg="yellow")
+        raise typer.Exit(code=1)
+    audit.record("cli", "agent_run.cancel_requested", subject=agent_run_id, details={})
+    try:
+        run = _wait_agent_outcome(manager, session_factory, agent_run_id)
+    except AgentConflict as exc:
+        typer.secho(str(exc), fg="yellow", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.secho(f"Agent run {agent_run_id}: {run.status}", fg="yellow")
+
+
+@approvals_app.command("list")
+def approvals_list(
+    pending_only: Annotated[
+        bool, typer.Option("--pending", help="Only pending approvals.")
+    ] = False,
+    engagement_id: Annotated[
+        str | None, typer.Option("--engagement", "-e", help="Filter by engagement id.")
+    ] = None,
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """List approvals in the operator queue."""
+    _settings, session_factory, _audit = _storage_context()
+    with session_factory() as session:
+        query = select(AgentApproval).order_by(AgentApproval.requested_at.asc()).limit(100)
+        if pending_only:
+            query = query.where(AgentApproval.status == "pending")
+        if engagement_id:
+            query = query.where(AgentApproval.engagement_id == engagement_id)
+        rows = session.scalars(query).all()
+        items: list[dict[str, Any]] = [
+            {
+                "id": row.id,
+                "agent_run_id": row.agent_run_id,
+                "engagement_id": row.engagement_id,
+                "status": row.status,
+                "action": dict(row.action or {}),
+                "rationale": row.rationale,
+                "requested_at": row.requested_at.isoformat() if row.requested_at else None,
+                "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+                "decided_by": row.decided_by,
+                "note": row.note,
+            }
+            for row in rows
+        ]
+    if emit_json:
+        typer.echo(json.dumps(items, indent=2, default=str))
+        return
+    if not items:
+        typer.echo("No approvals found.")
+        return
+    for item in items:
+        action = item["action"]
+        typer.echo(
+            f"{item['id']}  {item['status']:<8} run={item['agent_run_id'][:8]}  "
+            f"{action.get('tool')} -> {action.get('target')}  expires={item['expires_at']}"
+        )
+
+
+def _decide_approval_cli(approval_id: str, decision: str, note: str, emit_json: bool) -> None:
+    _settings, session_factory, audit, manager = _agent_context()
+    try:
+        approval = manager.decide(approval_id, decision, actor="cli", note=note)
+    except ApprovalNotFound as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(code=1) from exc
+    except ApprovalConflict as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(code=2) from exc
+    audit.record(
+        "cli",
+        "approval.approved" if decision == "approve" else "approval.denied",
+        subject=approval.id,
+        details={
+            "agent_run_id": approval.agent_run_id,
+            "step_id": approval.step_id,
+            "decision": decision,
+            "note": note,
+        },
+    )
+    run_id = approval.agent_run_id
+    try:
+        run = _wait_agent_outcome(manager, session_factory, run_id)
+        run_status, run_error = run.status, run.error
+    except AgentConflict as exc:
+        run_status, run_error = "running", str(exc)
+    if emit_json:
+        typer.echo(
+            json.dumps(
+                {
+                    "approval": {
+                        "id": approval.id,
+                        "status": approval.status,
+                        "decided_by": approval.decided_by,
+                        "note": approval.note,
+                    },
+                    "agent_run": {"id": run_id, "status": run_status, "error": run_error},
+                },
+                indent=2,
+            )
+        )
+        return
+    typer.secho(f"Approval {approval.id}: {approval.status}", bold=True)
+    typer.echo(f"Agent run {run_id}: {run_status}")
+    if run_error:
+        typer.secho(f"  error: {run_error}", fg="red")
+    if run_status == "awaiting_approval":
+        typer.echo("  more approvals pending: atrei approvals list --pending --json")
+        typer.echo(f"  inspect: atrei agent show {run_id}")
+
+
+@approvals_app.command("approve")
+def approvals_approve(
+    approval_id: Annotated[str, typer.Argument(help="Approval id.")],
+    note: Annotated[str, typer.Option("--note", help="Operator note.")] = "",
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """Approve a pending ASK-level step; the run resumes automatically."""
+    _decide_approval_cli(approval_id, "approve", note, emit_json)
+
+
+@approvals_app.command("deny")
+def approvals_deny(
+    approval_id: Annotated[str, typer.Argument(help="Approval id.")],
+    note: Annotated[str, typer.Option("--note", help="Operator note.")] = "",
+    emit_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+) -> None:
+    """Deny a pending ASK-level step; the run resumes without executing it."""
+    _decide_approval_cli(approval_id, "deny", note, emit_json)
 
 
 if __name__ == "__main__":  # pragma: no cover

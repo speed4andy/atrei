@@ -95,8 +95,13 @@ def plan_run(
     targets: list[str],
     policy_engine: PolicyEngine,
     max_tasks: int = 25,
+    allow_ask: bool = False,
 ) -> RunPlan:
-    """Validate a run request against the engagement and the deterministic policy engine."""
+    """Validate a run request against the engagement and the deterministic policy engine.
+
+    ``allow_ask`` is only used by the agent runtime for steps explicitly approved by an operator:
+    an ``ASK`` verdict is then accepted (never a ``DENY``). Nothing in the HTTP API exposes it.
+    """
     if engagement.status != "active":
         raise RunConflict(
             f"engagement must be active to start a run (current status: '{engagement.status}')"
@@ -144,7 +149,9 @@ def plan_run(
                 target=invocation.target,
             )
             decision = policy_engine.evaluate(action, context)
-            if decision.verdict != Verdict.ALLOW:
+            if decision.verdict == Verdict.ALLOW or (allow_ask and decision.verdict == Verdict.ASK):
+                pass
+            else:
                 raise ValueError(
                     f"policy does not allow {tool} on '{invocation.target}' automatically: "
                     f"{decision.reason} ({decision.rule_id})"
@@ -169,6 +176,8 @@ def create_run(
     created_by: str,
     policy_engine: PolicyEngine,
     max_tasks: int = 25,
+    allow_ask: bool = False,
+    approved: bool = False,
 ) -> Run:
     engagement = db.get(Engagement, engagement_id)
     if engagement is None:
@@ -179,6 +188,7 @@ def create_run(
         targets=targets,
         policy_engine=policy_engine,
         max_tasks=max_tasks,
+        allow_ask=allow_ask,
     )
     run = Run(
         engagement_id=engagement.id,
@@ -198,6 +208,7 @@ def create_run(
             action_class=task.action_class,
             status="pending",
             summary={},
+            approval_granted=approved,
         )
         for index, task in enumerate(plan.tasks)
     ]

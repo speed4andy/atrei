@@ -153,14 +153,72 @@
 - Redaction is best effort; reports are immutable snapshots.
 - `gh` CLI still not installed; needed for M7 publication under `speed4andy`.
 
-## Next: M3
+## 2026-12-25 — M3 complete
 
-- Agent runtime: `goals → planner → workers → reporter`, dual execution graph (intended plan vs
-  executed/observed), LLM provider abstraction (OpenAI, Anthropic, OpenAI-compatible, Ollama, mock
-  provider for tests) with profiles/failover/rotation and encrypted-at-rest API keys.
-- Planner/worker prompts treat target content as untrusted; every proposed tool call is normalized
-  and evaluated by the policy engine right before execution.
-- Approval queue for `ASK` decisions (API + UI, audited approve/deny); budgets on by default
-  (tokens, cost, wall time, tool calls, requests/s, fail closed); agent run UI (timeline, steps,
-  decisions, approvals, budget usage, stop).
+**Backend**
+
+- LLM layer (`src/atrei/llm/`): `LLMProvider` implementations for OpenAI, Anthropic,
+  OpenAI-compatible endpoints, Ollama and a deterministic offline mock provider; `SecretBox`
+  (Fernet, local key `<data_dir>/llm.key` mode `0600`); `LLMRouter` with named-first failover,
+  round-robin rotation for unnamed calls, per-attempt logs without secrets; profile CRUD service
+  exposing only `has_api_key` and a 4-character hint.
+- Agent runtime (`src/atrei/agent/`): `AgentManager` state machine
+  `queued → planning → [awaiting_approval] → running → reporter → succeeded/failed/cancelled/
+  budget_exhausted`; strict JSON plan parsing; catalog/engagement tool validation; target
+  normalization with `build_invocation`; dedupe; policy evaluation per step; `DENY` recorded and
+  never executed; `ASK` steps create pending `agent_approvals` (exact action, rationale, expiry
+  min(24 h, engagement window)) and pause the run before any execution; operator approve/deny
+  resumes execution; approved `ASK` tasks get `run_tasks.approval_granted` and pass the runtime
+  check only for that exact verdict; steps execute through `RunManager` as short internal runs
+  linked by `agent_steps.run_id/task_id`; reporter LLM with untrusted-output wrapping and
+  deterministic fallback; timeline in `agent_events`; fail-closed budgets (tokens 12 000, cost
+  $1.00, wall 600 s, tool calls 8, steps 8); cancellation kills the active internal run.
+- Planner/reporter prompts (`agent/prompts.py`): scope/catalog/goal/candidate URLs+IPs/budget
+  lines (mock provider builds a plan from them), explicit safety rules, untrusted-data blocks.
+- DB: `llm_profiles`, `agent_runs`, `agent_steps`, `agent_approvals`, `agent_events`,
+  `run_tasks.approval_granted` + migration `0004_m3_agent_runtime`.
+- API: `/api/v1/llm/profiles` (CRUD), `/api/v1/agent-runs` (create/list/detail/cancel),
+  `/api/v1/approvals` (list/get/decision); audit events for profiles, agent runs and approvals.
+- CLI: `atrei llm list|add|remove` (API key from `--api-key-env`), `atrei agent start|list|show|
+  cancel` (waits for approval pause or terminal state), `atrei approvals list|approve|deny`.
+
+**Frontend** (`web/`)
+
+- **Agent** page: LLM profile manager (add with provider/model/base URL/key/priority,
+  enable/disable, delete; hints show only key state), new-run form (active engagement,
+  planner/reporter profile, goal, fail-closed budget fields), run list with polling, detail with
+  usage-vs-budget cards, pending approval cards (approve/deny with note, expiry), plan steps table
+  (policy verdict, rule, approval marker, status, linked sandbox run, error), reporter summary,
+  timeline and cancel; navigation entry; Czech + English strings.
+
+**Verification**
+
+- Backend: `uv run ruff format --check src tests`, `uv run ruff check src tests`, `uv run mypy`
+  clean; `uv run pytest` — 444 passed, 8 skipped (Docker E2E gated by `ATREI_E2E_DOCKER=1`).
+- Docker E2E: `ATREI_E2E_DOCKER=1 uv run pytest tests/e2e` — 8 passed (M1/M2 suite + agent run with
+  mock LLM: plan curl+nmap, real sandbox steps, verified findings, reporter summary; and agent run
+  on an engagement without active-check permission: pauses awaiting approval, operator approves via
+  API, run resumes and completes).
+- Frontend: `npm test` — 35 passed; `npm run build` clean (487.36 kB JS, 44.37 kB CSS).
+- Live smoke test via CLI against a lab container on `atrei-egress`: `atrei llm add` mock
+  profile; `atrei agent start` (allow_active_checks=true) → succeeded with curl 200 and nmap
+  open port 8080, 2 steps done, 1 281 tokens, findings verified; `atrei agent start` on an
+  engagement without active-check permission → `awaiting_approval` with pending nmap approval;
+  `atrei approvals approve` → succeeded (2 steps done, nmap marked `[approved]`, 1 272 tokens);
+  `atrei agent cancel` on another awaiting run → `cancelled`.
+
+**Notes / deferred**
+
+- `worker_profile` is accepted and stored for forward compatibility; M3 executes deterministic
+  planned tool steps rather than a free-form worker LLM loop.
+- Agent runs are executed by the process that started them (server or CLI); runs interrupted by a
+  killed process are not automatically resumed in M3 (they can be cancelled).
+- `gh` CLI still not installed; needed for M7 publication under `speed4andy`.
+
+## Next: M4
+
+- Web/API coverage: endpoint discovery from OpenAPI and observed traffic, auth/session context
+  capture (operator-supplied), safe read-only `sqlmap` detection modes, TLS certificate inspection,
+  safe OAST callback correlation, coverage ledger mapping tested surfaces to findings and gaps,
+  findings dedupe/triage/retest improvements.
 

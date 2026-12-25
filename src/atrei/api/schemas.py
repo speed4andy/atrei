@@ -589,3 +589,205 @@ class ReportOut(BaseModel):
 class ReportList(BaseModel):
     items: list[ReportOut]
     total: int
+
+
+# --------------------------------------------------------------------------- LLM profiles / agent
+
+
+class LLMProfileCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=64)
+    provider: str = Field(default="mock", max_length=32)
+    model: str = Field(min_length=1, max_length=128)
+    base_url: str | None = Field(default=None, max_length=512)
+    api_key: str | None = Field(default=None, max_length=4096)
+    input_cost_per_1k: float = Field(default=0.0, ge=0.0, le=1000.0)
+    output_cost_per_1k: float = Field(default=0.0, ge=0.0, le=1000.0)
+    max_output_tokens: int = Field(default=1024, ge=16, le=32_000)
+    temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    timeout_seconds: float = Field(default=30.0, ge=1.0, le=300.0)
+    priority: int = Field(default=100, ge=0, le=10_000)
+    enabled: bool = True
+
+
+class LLMProfileUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=64)
+    provider: str | None = Field(default=None, max_length=32)
+    model: str | None = Field(default=None, min_length=1, max_length=128)
+    base_url: str | None = Field(default=None, max_length=512)
+    api_key: str | None = Field(default=None, max_length=4096)
+    clear_api_key: bool = False
+    input_cost_per_1k: float | None = Field(default=None, ge=0.0, le=1000.0)
+    output_cost_per_1k: float | None = Field(default=None, ge=0.0, le=1000.0)
+    max_output_tokens: int | None = Field(default=None, ge=16, le=32_000)
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    timeout_seconds: float | None = Field(default=None, ge=1.0, le=300.0)
+    priority: int | None = Field(default=None, ge=0, le=10_000)
+    enabled: bool | None = None
+
+
+class LLMProfileOut(BaseModel):
+    id: str
+    name: str
+    provider: str
+    model: str
+    base_url: str | None = None
+    has_api_key: bool = False
+    api_key_hint: str | None = None
+    input_cost_per_1k: float = 0.0
+    output_cost_per_1k: float = 0.0
+    max_output_tokens: int = 1024
+    temperature: float = 0.2
+    timeout_seconds: float = 30.0
+    priority: int = 100
+    enabled: bool = True
+    created_at: datetime
+    updated_at: datetime
+
+    @field_serializer("created_at", "updated_at")
+    def _serialize_stamps(self, value: datetime) -> str:
+        return _iso_utc(value) or ""
+
+
+class LLMProfileList(BaseModel):
+    items: list[LLMProfileOut]
+    total: int
+
+
+class AgentBudgetIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_tokens: int | None = Field(default=None, ge=100, le=1_000_000)
+    max_cost_usd: float | None = Field(default=None, ge=0.0, le=1000.0)
+    max_wall_seconds: int | None = Field(default=None, ge=5, le=7200)
+    max_tool_calls: int | None = Field(default=None, ge=1, le=50)
+    max_steps: int | None = Field(default=None, ge=1, le=20)
+
+
+class AgentRunCreate(BaseModel):
+    engagement_id: str = Field(min_length=1, max_length=64)
+    goal: str = Field(min_length=1, max_length=2000)
+    planner_profile: str | None = Field(default=None, max_length=64)
+    worker_profile: str | None = Field(default=None, max_length=64)
+    reporter_profile: str | None = Field(default=None, max_length=64)
+    budget: AgentBudgetIn = Field(default_factory=AgentBudgetIn)
+
+
+class AgentStepOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    position: int
+    tool: str
+    target: str
+    action_class: str
+    rationale: str = ""
+    status: str
+    decision_verdict: str
+    decision_rule: str = ""
+    decision_reason: str = ""
+    approval_required: bool = False
+    run_id: str | None = None
+    task_id: str | None = None
+    summary: dict[str, Any] = Field(default_factory=dict)
+    error: str | None = None
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+    @field_serializer("created_at")
+    def _serialize_created(self, value: datetime) -> str:
+        return _iso_utc(value) or ""
+
+    @field_serializer("started_at", "finished_at")
+    def _serialize_optional(self, value: datetime | None) -> str | None:
+        return _iso_utc(value)
+
+
+class AgentApprovalOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    agent_run_id: str
+    step_id: str
+    engagement_id: str
+    status: str
+    action: dict[str, Any] = Field(default_factory=dict)
+    rationale: str = ""
+    requested_at: datetime
+    expires_at: datetime
+    decided_at: datetime | None = None
+    decided_by: str | None = None
+    note: str = ""
+
+    @field_serializer("requested_at", "expires_at")
+    def _serialize_required(self, value: datetime) -> str:
+        return _iso_utc(value) or ""
+
+    @field_serializer("decided_at")
+    def _serialize_decided(self, value: datetime | None) -> str | None:
+        return _iso_utc(value)
+
+
+class AgentEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    ts: datetime
+    kind: str
+    message: str = ""
+    details: dict[str, Any] = Field(default_factory=dict)
+
+    @field_serializer("ts")
+    def _serialize_ts(self, value: datetime) -> str:
+        return _iso_utc(value) or ""
+
+
+class AgentRunOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    engagement_id: str
+    goal: str
+    status: str
+    planner_profile: str | None = None
+    worker_profile: str | None = None
+    reporter_profile: str | None = None
+    budget: dict[str, Any] = Field(default_factory=dict)
+    usage: dict[str, Any] = Field(default_factory=dict)
+    plan: dict[str, Any] | None = None
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    cancel_requested: bool = False
+    created_by: str = ""
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+    @field_serializer("created_at")
+    def _serialize_created(self, value: datetime) -> str:
+        return _iso_utc(value) or ""
+
+    @field_serializer("started_at", "finished_at")
+    def _serialize_optional(self, value: datetime | None) -> str | None:
+        return _iso_utc(value)
+
+
+class AgentRunDetailOut(AgentRunOut):
+    steps: list[AgentStepOut] = Field(default_factory=list)
+    approvals: list[AgentApprovalOut] = Field(default_factory=list)
+    events: list[AgentEventOut] = Field(default_factory=list)
+
+
+class AgentRunList(BaseModel):
+    items: list[AgentRunOut]
+    total: int
+
+
+class AgentApprovalList(BaseModel):
+    items: list[AgentApprovalOut]
+    total: int
+
+
+class ApprovalDecision(BaseModel):
+    decision: str = Field(pattern="^(approve|deny)$")
+    note: str = Field(default="", max_length=2000)

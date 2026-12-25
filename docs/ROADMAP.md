@@ -8,8 +8,8 @@ commit on `main`.
 | M0 | Foundation: policy engine, auth, engagements, audit, API/CLI/UI skeleton, CI | ✅ done |
 | M1 | Sandbox runtime, egress gateway, baseline safe recon | ✅ done |
 | M2 | Evidence store, findings, verified proof, reports | ✅ done |
-| M3 | Agent runtime: planner, workers, LLM profiles, budgets, approvals | 🚧 next |
-| M4 | Web/API test coverage, OAST, session capture, coverage ledger | ⏳ |
+| M3 | Agent runtime: planner, workers, LLM profiles, budgets, approvals | ✅ done |
+| M4 | Web/API test coverage, OAST, session capture, coverage ledger | 🚧 next |
 | M5 | MCP, skills pack, memory, notifications, exports, docs | ⏳ |
 | M6 | Hardening, security self-test, signed release 1.0 | ⏳ |
 | M7 | GitHub publication, full English README, release assets | ⏳ |
@@ -117,21 +117,47 @@ decisions are imported when a run finishes.
 Reports are snapshots; automatic findings cover hardening/exposure indicators, not exploited
 vulnerabilities.
 
-## M3 — Agent runtime
+## M3 — Agent runtime (done)
 
 **Goal:** an autonomous loop that plans, executes through the policy engine, and reports — with
 budgets and approvals on by default.
 
-- Orchestrator: `goals → planner → workers → reporter`; execution graph with dual view (intended
-  plan vs executed/observed) for auditability.
-- LLM provider abstraction: OpenAI, Anthropic, OpenAI-compatible endpoints, Ollama, and a mock
-  provider for tests. Profiles with failover and rotation; keys stored encrypted/at-rest.
-- Planner/worker prompts treat target content as untrusted. Every tool call is normalized and
-  evaluated by the policy engine right before execution.
-- Approval queue: `ASK` decisions become pending approvals in UI/API with exact action details;
-  approve/deny is audited; nothing runs without approval.
-- Budgets on by default: tokens, cost, wall time, tool calls, requests per second; fail closed.
-- Agent run UI: timeline, steps, decisions, approvals, budget usage, stop button.
+- [x] Orchestrator (`agent/manager.py`): `goals → planner → policy/approvals → sandboxed steps →
+  reporter`; state machine `queued → planning → [awaiting_approval] → running → reporter →
+  succeeded/failed/cancelled/budget_exhausted`; append-only timeline (`agent_events`) and dual view
+  of intended plan vs. executed sandbox run (`agent_steps.run_id/task_id`).
+- [x] LLM provider abstraction (`llm/`): OpenAI, Anthropic, OpenAI-compatible endpoints, Ollama and
+  a deterministic offline mock provider; profiles with failover and round-robin rotation; API keys
+  Fernet-encrypted at rest (`<data_dir>/llm.key`, `0600`), never returned by API/logs/audit.
+- [x] Planner prompts carry scope, catalog, goal, candidate in-scope URLs/IPs and budgets; strict
+  JSON plan parsing; every step validated against catalog + engagement tools, normalized by the
+  runner's builders, deduplicated and evaluated by the deterministic policy engine. `DENY` steps are
+  recorded and never executed. Reporter prompts wrap step output as untrusted data; deterministic
+  fallback summary when the reporter LLM fails.
+- [x] Approval queue: `ASK` steps create pending `agent_approvals` (exact action, rationale, expiry
+  = min(24 h, engagement window)); the run pauses before executing anything until every pending
+  approval is decided; approve/deny via API/CLI/console is audited and appended to the timeline;
+  approved `ASK` tasks are accepted at runtime only for that exact verdict (`allow_ask` +
+  `run_tasks.approval_granted`).
+- [x] Sandboxed execution through the M1 `RunManager` (one short internal run per step) so network
+  isolation, egress gateway, rate limits, evidence and findings apply; `/api/v1/agent-runs/{id}/cancel`
+  cancels the active internal run and finalizes as `cancelled`.
+- [x] Budgets on by default and fail-closed: tokens (12 000), cost USD (1.00, profile pricing),
+  wall clock (600 s), tool calls (8), plan size (8); checked before and after every LLM call and
+  before every step; exhaustion → `budget_exhausted`.
+- [x] API (`/llm/profiles`, `/agent-runs`, `/approvals`), CLI (`atrei llm list|add|remove`,
+  `atrei agent start|list|show|cancel`, `atrei approvals list|approve|deny`), console **Agent**
+  page (profile manager, run form with budgets, run list/detail polling, approval cards, steps
+  table with verdicts, reporter summary, timeline, cancel); audit events for profile changes, run
+  lifecycle and approval decisions; Czech + English strings.
+- [x] Tests: LLM providers/SecretBox/router/profile service; agent manager (planning, policy
+  denials, approval/deny/expiry, budgets, cancellation, planner/reporter failures, failover
+  recording); API (profiles, agent runs, approvals, CSRF, audit); CLI; Docker E2E (mock LLM →
+  real sandbox steps → findings → summary; ASK step → operator approval → resume); Vitest for the
+  Agent page.
+
+**Deferred to M4+:** chat-style multi-turn worker LLM loops (M3 executes deterministic planned
+tool steps), automatic resume of agent runs after a server crash, OAST/tool-specific deep checks.
 
 ## M4 — Web/API coverage, OAST, session capture, coverage ledger
 

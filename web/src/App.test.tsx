@@ -8,6 +8,10 @@ import {
   askDecisionFixture,
   auditEntriesFixture,
   auditVerifyFixture,
+  agentApprovalFixture,
+  agentDetailFixture,
+  agentEventFixture,
+  agentRunFixture,
   authedStatus,
   egressListFixture,
   engagementFixture,
@@ -16,6 +20,7 @@ import {
   findingDetailFixture,
   findingFixture,
   findingListFixture,
+  llmProfileFixture,
   mockFetch,
   policyRulesFixture,
   renderApp,
@@ -28,7 +33,15 @@ import {
   toolCatalogFixture,
   type ApiHandler,
 } from "./test/utils";
-import type { FindingEvent, FindingStatus, ReportOut } from "./lib/types";
+import type {
+  AgentApproval,
+  AgentEvent,
+  AgentRunDetail,
+  FindingEvent,
+  FindingStatus,
+  LLMProfile,
+  ReportOut,
+} from "./lib/types";
 
 const HEALTH = {
   status: "ok",
@@ -1053,5 +1066,297 @@ describe("findings and reports", () => {
     expect(await screen.findByText("No findings yet")).toBeInTheDocument();
     expect(screen.queryByText("Exposed environment file")).toBeNull();
     expect(screen.getByText("Select a finding from the list.")).toBeInTheDocument();
+  });
+});
+
+describe("agent runtime", () => {
+  it("adds a mock LLM profile, starts an agent run, approves the pending step and shows the report", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/agent";
+
+    let profiles: LLMProfile[] = [];
+    let run: AgentRunDetail | null = null;
+    const profilePosts: unknown[] = [];
+    const runPosts: unknown[] = [];
+    const decisions: unknown[] = [];
+
+    const calls = mockFetch(
+      baseHandlers({
+        "GET /api/v1/llm/profiles": () => ({
+          body: { items: profiles, total: profiles.length },
+        }),
+        "POST /api/v1/llm/profiles": (call) => {
+          const body = call.body as {
+            name: string;
+            provider: string;
+            model: string;
+            priority?: number;
+            api_key?: string;
+          };
+          profilePosts.push(call.body);
+          const profile = llmProfileFixture({
+            id: `prof-${profiles.length + 1}`,
+            name: body.name,
+            provider: body.provider,
+            model: body.model,
+            priority: body.priority ?? 100,
+            has_api_key: Boolean(body.api_key),
+            api_key_hint: body.api_key ? "…9999" : null,
+          });
+          profiles = [...profiles, profile];
+          return { status: 201, body: profile };
+        },
+        "GET /api/v1/engagements": () => ({
+          body: { items: [engagementFixture({ allowed_tools: ["curl", "nmap"] })], total: 1 },
+        }),
+        "GET /api/v1/agent-runs": () => ({
+          body: { items: run ? [agentRunFixture(run)] : [], total: run ? 1 : 0 },
+        }),
+        "GET /api/v1/agent-runs/run-agent-1": () => ({ body: run }),
+        "POST /api/v1/agent-runs": (call) => {
+          const body = call.body as { goal: string; engagement_id: string };
+          runPosts.push(call.body);
+          run = agentDetailFixture({ goal: body.goal, engagement_id: body.engagement_id });
+          return { status: 201, body: run };
+        },
+        "POST /api/v1/approvals/approval-1/decision": (call) => {
+          const body = call.body as { decision: "approve" | "deny"; note?: string };
+          decisions.push(call.body);
+          const events: AgentEvent[] = [...(run?.events ?? [])];
+          const addEvent = (kind: string, message: string) => {
+            events.push(agentEventFixture({ id: events.length + 1, kind, message }));
+          };
+          addEvent("approval.approved", "Operator operator approved step 1: nmap -> 10.20.0.5");
+          addEvent("step.finished", "Step 0 finished: curl -> http://example.com/");
+          addEvent("step.finished", "Step 1 finished: nmap -> 10.20.0.5");
+          addEvent("llm.called", "LLM call (reporter) via profile 'mock' (mock-planner)");
+          addEvent("run.finished", "Agent run finished with status 'succeeded'");
+          const approval: AgentApproval = agentApprovalFixture({
+            status: "approved",
+            decided_by: "operator",
+            decided_at: "2026-01-02T10:05:00Z",
+            note: body.note ?? "",
+          });
+          run = {
+            ...(run as AgentRunDetail),
+            status: "succeeded",
+            finished_at: "2026-01-02T10:05:02Z",
+            approvals: [approval],
+            steps: (run as AgentRunDetail).steps.map((step) =>
+              step.tool === "nmap"
+                ? { ...step, status: "done", run_id: "run-nmap", task_id: "task-nmap" }
+                : { ...step, status: "done", run_id: "run-curl", task_id: "task-curl" },
+            ),
+            result: {
+              summary: "Mock provider summary: steps executed.",
+              reporter_profile: "mock",
+              reporter_model: "mock-planner",
+              statistics: { done: 2, failed: 0, denied: 0 },
+            },
+            usage: {
+              ...(run as AgentRunDetail).usage,
+              tool_calls: 2,
+              llm_calls: 2,
+              steps_executed: 2,
+              total_tokens: 330,
+              elapsed_ms: 4200,
+            },
+            events,
+          };
+          return { body: approval };
+        },
+      }),
+    );
+
+    renderApp();
+    expect(await screen.findByRole("heading", { level: 1, name: "Agent" })).toBeInTheDocument();
+    expect(await screen.findByText(/No LLM profiles yet/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start agent" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Start agent" }).closest("section")).toHaveTextContent(
+      "Add and enable at least one LLM profile first.",
+    );
+
+    // Add a mock profile through the UI (no secrets sent for mock).
+    await user.click(screen.getByRole("button", { name: "Add profile" }));
+    await user.type(screen.getByLabelText("Profile name"), "mock");
+    expect(screen.getByLabelText("Model")).toHaveValue("mock-planner");
+    await user.click(screen.getByRole("button", { name: "Save profile" }));
+    expect(await screen.findByText("LLM profile created.")).toBeInTheDocument();
+    expect(profilePosts).toEqual([
+      { name: "mock", provider: "mock", model: "mock-planner", priority: 100 },
+    ]);
+    expect(calls.some((call) => call.method === "POST" && call.path === "/api/v1/llm/profiles")).toBe(
+      true,
+    );
+    const profilesPanel = screen.getByRole("region", { name: "LLM profiles" });
+    expect(within(profilesPanel).getByText("mock")).toBeInTheDocument();
+    expect(within(profilesPanel).getByText("Mock (offline)")).toBeInTheDocument();
+    expect(within(profilesPanel).getByText("No API key")).toBeInTheDocument();
+
+    // Start an agent run: the engagement, planner and budgets are sent with the goal.
+    const startButton = screen.getByRole("button", { name: "Start agent" });
+    expect(startButton).toBeEnabled();
+    await user.selectOptions(screen.getByLabelText("Engagement"), "eng-1");
+    await user.type(screen.getByLabelText("Agent goal"), "Map the lab");
+    await user.click(startButton);
+    expect((await screen.findAllByText("Agent run started.")).length).toBeGreaterThanOrEqual(1);
+    expect(runPosts).toEqual([
+      {
+        engagement_id: "eng-1",
+        goal: "Map the lab",
+        planner_profile: "mock",
+        budget: {
+          max_steps: 8,
+          max_tool_calls: 8,
+          max_tokens: 12000,
+          max_cost_usd: 1,
+          max_wall_seconds: 600,
+        },
+      },
+    ]);
+
+    // The run pauses awaiting approval; nothing is executed without the operator decision.
+    const detailPanel = screen.getByRole("region", { name: "Run detail" });
+    const detail = within(detailPanel);
+    expect(await detail.findByTestId("approval-approval-1")).toBeInTheDocument();
+    expect(detail.getByText("Map the lab", { selector: ".agent-goal" })).toBeInTheDocument();
+    expect(detail.getByText("Waiting for operator approval")).toBeInTheDocument();
+    const approvalCard = within(detail.getByTestId("approval-approval-1"));
+    expect(approvalCard.getByText("nmap")).toBeInTheDocument();
+    expect(approvalCard.getByText("10.20.0.5")).toBeInTheDocument();
+    expect(approvalCard.getByText("Check the engagement's allowed ports.")).toBeInTheDocument();
+    expect(approvalCard.getByRole("button", { name: "Approve" })).toBeEnabled();
+    expect(approvalCard.getByRole("button", { name: "Deny" })).toBeEnabled();
+    expect(detail.getByText("0 / 8")).toBeInTheDocument();
+    expect(detail.getByText("The summary appears once the steps finish.")).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Approval note"), "Approved for lab");
+    await user.click(approvalCard.getByRole("button", { name: "Approve" }));
+    expect(await screen.findByText("Step approved, the agent continues.")).toBeInTheDocument();
+    expect(decisions).toEqual([{ decision: "approve", note: "Approved for lab" }]);
+    expect(calls.some((call) => call.path === "/api/v1/approvals/approval-1/decision")).toBe(true);
+
+    expect(await screen.findByTestId("agent-result-summary")).toHaveTextContent(
+      "Mock provider summary: steps executed.",
+    );
+    await waitFor(() => expect(detail.getByText("Succeeded")).toBeInTheDocument());
+    expect(detail.getAllByText("2 / 8").length).toBeGreaterThanOrEqual(1);
+    expect(detail.getByText("330 / 12000")).toBeInTheDocument();
+    expect(detail.queryByTestId("approval-approval-1")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(
+      detail.getByText("Operator operator approved step 1: nmap -> 10.20.0.5"),
+    ).toBeInTheDocument();
+    expect(detail.getByText("Run finished")).toBeInTheDocument();
+    expect(detail.getByRole("button", { name: "Cancel run" })).toBeDisabled();
+    expect(calls.some((call) => call.method === "POST" && call.path === "/api/v1/agent-runs")).toBe(
+      true,
+    );
+  });
+
+  it("cancels an awaiting run and manages LLM profiles", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/agent";
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    let profiles: LLMProfile[] = [llmProfileFixture()];
+    let run: AgentRunDetail = agentDetailFixture({
+      id: "run-2",
+      goal: "Cancel me",
+      engagement_id: "eng-1",
+    });
+    const cancelledRuns: string[] = [];
+    const profilePatches: unknown[] = [];
+    const profileDeletes: string[] = [];
+
+    const calls = mockFetch(
+      baseHandlers({
+        "GET /api/v1/llm/profiles": () => ({
+          body: { items: profiles, total: profiles.length },
+        }),
+        "PATCH /api/v1/llm/profiles/prof-1": (call) => {
+          profilePatches.push(call.body);
+          const body = call.body as { enabled?: boolean };
+          profiles = profiles.map((profile) =>
+            profile.id === "prof-1" ? { ...profile, enabled: body.enabled ?? profile.enabled } : profile,
+          );
+          return { body: profiles[0] };
+        },
+        "DELETE /api/v1/llm/profiles/prof-1": () => {
+          profileDeletes.push("prof-1");
+          profiles = [];
+          return { status: 204 };
+        },
+        "GET /api/v1/engagements": () => ({
+          body: { items: [engagementFixture({ allowed_tools: ["curl", "nmap"] })], total: 1 },
+        }),
+        "GET /api/v1/agent-runs": () => ({
+          body: { items: [agentRunFixture(run)], total: 1 },
+        }),
+        "GET /api/v1/agent-runs/run-2": () => ({ body: run }),
+        "POST /api/v1/agent-runs/run-2/cancel": () => {
+          cancelledRuns.push("run-2");
+          run = {
+            ...run,
+            status: "cancelled",
+            cancel_requested: true,
+            finished_at: "2026-01-02T10:06:00Z",
+            approvals: run.approvals.map((approval) => ({
+              ...approval,
+              status: "expired",
+              note: "run ended with status 'cancelled' before a decision",
+            })),
+            steps: run.steps.map((step) =>
+              step.id === "step-2"
+                ? { ...step, status: "skipped", error: "approval not granted before the run ended" }
+                : { ...step, status: "skipped", error: "not executed (cancelled)" },
+            ),
+            events: [
+              ...run.events,
+              agentEventFixture({
+                id: run.events.length + 1,
+                kind: "run.finished",
+                message: "Agent run finished with status 'cancelled'",
+              }),
+            ],
+          };
+          return { body: run };
+        },
+      }),
+    );
+
+    renderApp();
+    expect(await screen.findByRole("heading", { level: 1, name: "Agent" })).toBeInTheDocument();
+    const detailPanel = screen.getByRole("region", { name: "Run detail" });
+    const detail = within(detailPanel);
+    expect(await detail.findByText("Cancel me", { selector: ".agent-goal" })).toBeInTheDocument();
+    expect(detail.getByTestId("approval-approval-1")).toBeInTheDocument();
+
+    const cancelButton = detail.getByRole("button", { name: "Cancel run" });
+    expect(cancelButton).toBeEnabled();
+    await user.click(cancelButton);
+    expect(cancelledRuns).toEqual(["run-2"]);
+    expect((await screen.findAllByText(/Cancellation requested/)).length).toBeGreaterThanOrEqual(1);
+    expect(calls.some((call) => call.method === "POST" && call.path === "/api/v1/agent-runs/run-2/cancel")).toBe(true);
+    await waitFor(() => expect(detail.getByText("Cancelled")).toBeInTheDocument());
+    expect(detail.queryByTestId("approval-approval-1")).toBeNull();
+    expect(detail.getByRole("button", { name: "Cancel run" })).toBeDisabled();
+    expect(detail.getByText("Run finished")).toBeInTheDocument();
+
+    // Disable the only enabled profile: the start button is disabled and a hint explains why.
+    const profilesPanel = screen.getByRole("region", { name: "LLM profiles" });
+    expect(await within(profilesPanel).findByText("Enabled")).toBeInTheDocument();
+    await user.click(within(profilesPanel).getByRole("button", { name: "Disable" }));
+    expect(profilePatches).toEqual([{ enabled: false }]);
+    await waitFor(() => expect(within(profilesPanel).getByText("Disabled")).toBeInTheDocument());
+    expect(within(profilesPanel).getByRole("button", { name: "Enable" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start agent" })).toBeDisabled();
+    expect(screen.getByText("Add and enable at least one LLM profile first.")).toBeInTheDocument();
+
+    // Delete the profile: empty state returns.
+    await user.click(within(profilesPanel).getByRole("button", { name: "Delete profile mock" }));
+    expect(profileDeletes).toEqual(["prof-1"]);
+    expect(await within(profilesPanel).findByText(/No LLM profiles yet/)).toBeInTheDocument();
+    expect(calls.some((call) => call.method === "DELETE" && call.path === "/api/v1/llm/profiles/prof-1")).toBe(true);
   });
 });

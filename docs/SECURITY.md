@@ -3,7 +3,7 @@
 This document explains how to run ATREI safely and what to do when something looks wrong. See
 [THREAT_MODEL.md](THREAT_MODEL.md) for assets, adversaries and control rationale.
 
-## Supported deployment (M0–M2)
+## Supported deployment (M0–M3)
 
 - **Single operator, local machine.** Run `atrei serve` on loopback (`127.0.0.1:8787` by default)
   and open the console in a local browser.
@@ -103,6 +103,42 @@ Docker containers orchestrated by the local ATREI server:
 - **Manual evidence** (`POST /api/v1/evidence`, `kind: manual_note` and other kinds) is redacted
   the same way; prefer attaching an excerpt over pasting full credentials.
 
+## LLM profiles and agent runtime (M3)
+
+- **Keys encrypted at rest, never returned.** LLM API keys are encrypted with Fernet using a local
+  32-byte key stored in `<data_dir>/llm.key` (mode `0600`, created on first use). The API returns
+  only `has_api_key` and a 4-character hint; keys never appear in responses, error messages, run
+  timelines, audit details or logs, and the CLI reads them from an environment variable
+  (`atrei llm add --api-key-env NAME`), not from command-line arguments. Protect `<data_dir>`: the
+  encryption key lives next to the database.
+- **The LLM proposes; deterministic code decides.** Planner output is parsed defensively and every
+  proposed step is limited to the sandbox tool catalog + engagement `allowed_tools`, normalized by
+  the runner's own target builders and evaluated by the policy engine. `DENY` steps are recorded
+  and never executed. `ASK` steps pause the run (`awaiting_approval`) before any step executes and
+  require an explicit operator decision per step; approvals expire after 24 h or with the
+  engagement validity window. An approved task may pass the runtime policy check only for that
+  exact `ASK` verdict — never for `DENY` or out-of-scope/expired engagements.
+- **Approvals are exact and audited.** Each approval records tool, target, action class, rationale,
+  requester run/step, expiry, decider, timestamp and note; decisions are written to the run timeline
+  and the hash-chained audit log (`approval.approved` / `approval.denied`). Decided, expired or
+  finished-run approvals cannot be changed (`409`).
+- **Sandboxed execution.** Approved/allowed steps run through the M1 runner (per-run internal
+  network, hardened worker, egress gateway, rate limits) and M2 analyzers; the agent gets no
+  capability beyond the existing catalog. Every step links to its internal run and task.
+- **Budgets fail closed.** Tokens, cost (USD based on the operator-supplied per-1k prices), wall
+  clock, tool calls and plan size are enforced before and after every LLM call and before every
+  step. Defaults: 12 000 tokens, $1.00, 600 s, 8 tool calls, 8 steps. Exhaustion ends the run as
+  `budget_exhausted` and nothing further is executed.
+- **Prompt injection.** Target output passed to the reporter is wrapped as explicitly untrusted
+  data; regardless of what the model says, the policy engine, approval queue, sandbox and gateway
+  enforce the boundaries. The planner never receives raw tool output (only the goal, scope and
+  catalog), so target content cannot steer the plan.
+- **Provider failover.** Enabled profiles are tried in priority order (named profile first), then
+  the remaining enabled profiles; every attempt is recorded in the timeline without secrets.
+  Provider errors are sanitized (bounded message, no key material).
+- **No LLM profile needed for core safety:** without any enabled profile, agent runs are refused
+  with `422`; the deterministic policy engine and manual sandbox runs keep working.
+
 ## Authorization requirement
 
 Every engagement must reference an authorization record (`authorization_ref`), the authorizing
@@ -141,8 +177,9 @@ engagement.
 
 Every security-relevant event (setup, login success/failure, logout, engagement lifecycle,
 policy checks, run created/started/finished/cancel-requested, manual evidence creation, manual
-finding creation/merge, evidence attachment, finding triage/verification, report generation) is
-appended to a hash-chained audit log. Automatic findings additionally keep a per-finding
+finding creation/merge, evidence attachment, finding triage/verification, report generation,
+LLM profile changes, agent run creation/cancel requests, approval decisions and agent run
+start/finish) is appended to a hash-chained audit log. Automatic findings additionally keep a per-finding
 append-only history (`finding_events`) with actor and note. Each entry stores the previous entry hash
 and its own SHA-256 over canonical JSON. Editing, deleting or reordering rows breaks the chain and
 `/api/v1/audit/verify` (and the console’s Audit page) reports the first invalid entry. The audit

@@ -33,8 +33,8 @@ it in the code:
 | M0 | Foundation, policy engine, local auth, API/CLI/UI skeleton, CI | ✅ |
 | M1 | Sandbox runtime, egress gateway, baseline recon | ✅ |
 | M2 | Evidence store, findings, verification, reports | ✅ |
-| M3 | Agent runtime (planner/workers), LLM profiles, budgets, approvals | 🚧 next |
-| M4 | Web/API test coverage, OAST, session capture, coverage ledger | ⏳ |
+| M3 | Agent runtime (planner/workers), LLM profiles, budgets, approvals | ✅ |
+| M4 | Web/API test coverage, OAST, session capture, coverage ledger | 🚧 next |
 | M5 | MCP, skills pack, memory, notifications, exports, docs | ⏳ |
 | M6 | Hardening, security self-test, signed release 1.0 | ⏳ |
 | M7 | GitHub publication, full README, release assets | ⏳ |
@@ -99,6 +99,17 @@ atrei evidence verify <evidence-id>         # recompute SHA-256 and size of the 
 atrei report generate <engagement-id> --language cs
 atrei report list --engagement <id>
 atrei report download <report-id> --format html --output report.html
+
+atrei llm add --name mock --provider mock --model mock-planner      # offline demo profile
+atrei llm add --name primary --provider openai --model gpt-4o-mini \
+  --api-key-env OPENAI_API_KEY --priority 10                      # key read from env, encrypted
+atrei llm list
+atrei agent start <engagement-id> --goal "Map the web surface and check allowed ports"
+atrei agent show <agent-run-id>
+atrei approvals list --pending
+atrei approvals approve <approval-id> --note "approved for this window"
+atrei approvals deny <approval-id>
+atrei agent cancel <agent-run-id>
 ```
 
 `atrei policy check` exits `0` for ALLOW, `2` for ASK (and usage errors), `1` for DENY. Add
@@ -190,6 +201,62 @@ Completed sandbox tasks are analyzed automatically into **evidence** and **findi
 
 See [ADR 0005](docs/adr/0005-evidence-findings-reports.md) for design details and limitations
 (redaction is best effort, reports are snapshots, `sqlmap`/TLS checks are deferred).
+
+## Agent runtime (M3)
+
+The agent turns a goal into an executed, evidence-backed assessment while keeping every
+security decision deterministic:
+
+```
+goal ──► planner LLM ──► JSON steps ──► policy engine (ALLOW / ASK / DENY)
+                                              │
+                 ┌────────────────────────────┼──────────────────────────┐
+                 ▼                            ▼                          ▼
+            ALLOW: queued              ASK: approval queue          DENY: recorded,
+                 │                     (run waits for operator)     never executed
+                 └──────────────► sandboxed step (M1 runtime + M2 analyzers)
+                                              │
+                                              ▼
+                                 reporter LLM ──► summary + statistics
+```
+
+- **LLM proposes, code decides.** The planner can only propose steps from the fixed sandbox tool
+  catalog; targets are normalized with the same builders the runner uses and every step is
+  evaluated by the deterministic policy engine. `DENY` steps are stored in the plan and never
+  executed. `ASK` steps (e.g. active checks when the engagement does not allow them) pause the run
+  in `awaiting_approval` before anything runs until an operator approves or denies each one; the
+  decision is audited and recorded in the timeline. Approved tasks pass the runtime policy check
+  only for that exact `ASK` verdict — never for `DENY`.
+- **Sandboxed execution.** Allowed and approved steps execute one by one in the existing M1
+  sandbox (per-run internal network, hardened worker, egress gateway) as short internal recon
+  runs, so network isolation, rate limits, evidence, findings and audit apply unchanged. The step
+  table links the planned step to its executed sandbox run (`agent_steps.run_id`).
+- **Budgets on by default, fail closed.** Tokens, cost (USD from profile pricing), wall-clock time,
+  tool calls and plan size are checked before and after every LLM call and before every step.
+  Exhaustion ends the run as `budget_exhausted` with the reason. Defaults: 12 000 tokens, $1.00,
+  600 s, 8 tool calls, 8 steps.
+- **LLM profiles with failover and rotation.** Providers: OpenAI, Anthropic, Ollama,
+  OpenAI-compatible endpoints (`base_url`) and a deterministic offline **mock** provider. Profile
+  API keys are encrypted at rest (Fernet, local key at `<data_dir>/llm.key`, mode `0600`) and never
+  returned by the API, logs or audit. The router tries the named profile first and fails over
+  through the other enabled profiles by priority; without a named profile the start profile
+  rotates round-robin. Every attempt is recorded in the run timeline without secrets.
+- **Reporter and timeline.** The reporter LLM receives statistics and step results; tool output is
+  wrapped as explicitly untrusted data. If the reporter call fails, a deterministic fallback
+  summary is produced. The run timeline (`agent_events`) records plan creation, LLM calls/failures,
+  step lifecycle, approval decisions, budget exhaustion, cancellation and completion.
+- **Console and CLI.** The **Agent** page manages LLM profiles, starts runs with budgets, shows
+  usage vs. budget, pending approval cards with approve/deny and note, step table, reporter summary
+  and timeline, and supports cancel. CLI: `atrei llm list|add|remove`, `atrei agent
+  start|list|show|cancel`, `atrei approvals list|approve|deny` (API keys via `--api-key-env`,
+  never as command-line arguments). `POST /api/v1/agent-runs`, `GET /api/v1/agent-runs/{id}`,
+  `POST /api/v1/agent-runs/{id}/cancel`, `GET /api/v1/approvals`,
+  `POST /api/v1/approvals/{id}/decision`, `/api/v1/llm/profiles` back the UI and CLI.
+
+See [ADR 0006](docs/adr/0006-agent-runtime-goals-plan-policy-approvals.md) for the full workflow
+and trade-offs. The mock provider makes the loop runnable offline; in the Docker E2E suite it
+plans a `curl` probe and a safe `nmap` step against the local lab, waits for operator approval
+when active checks are not allowed by the engagement, and produces verified findings.
 
 ### Docker end-to-end tests
 

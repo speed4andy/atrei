@@ -1,6 +1,7 @@
 import {
   Activity,
   BookLock,
+  Bot,
   Bug,
   ChevronRight,
   LogOut,
@@ -17,13 +18,21 @@ import { LanguageSwitch } from "./LanguageSwitch";
 import { systemApi } from "../lib/endpoints";
 import type { AuthUser } from "../lib/types";
 
-export type RouteName = "dashboard" | "engagements" | "runs" | "findings" | "policy" | "audit";
+export type RouteName =
+  | "dashboard"
+  | "engagements"
+  | "runs"
+  | "findings"
+  | "agent"
+  | "policy"
+  | "audit";
 
 const NAV: Array<{ route: RouteName; labelKey: string; icon: typeof Activity }> = [
   { route: "dashboard", labelKey: "nav.dashboard", icon: Activity },
   { route: "engagements", labelKey: "nav.engagements", icon: ShieldCheck },
   { route: "runs", labelKey: "nav.runs", icon: Radar },
   { route: "findings", labelKey: "nav.findings", icon: Bug },
+  { route: "agent", labelKey: "nav.agent", icon: Bot },
   { route: "policy", labelKey: "nav.policy", icon: BookLock },
   { route: "audit", labelKey: "nav.audit", icon: ChevronRight },
 ];

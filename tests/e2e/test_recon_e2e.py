@@ -577,3 +577,204 @@ def test_nuclei_findings_evidence_and_reports(
     finished = [entry for entry in audit if entry["event"] == "run.finished"]
     assert any(entry["details"].get("findings_new", 0) >= 1 for entry in finished)
     assert client.get("/api/v1/audit/verify").json()["valid"] is True
+
+
+def _create_agent_engagement(
+    client: TestClient, lab: dict[str, Any], **overrides: Any
+) -> dict[str, Any]:
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    payload: dict[str, Any] = {
+        "name": "ATREI E2E agent lab",
+        "client": "Internal lab",
+        "authorization_ref": "E2E-AGENT-001",
+        "authorized_by": "ATREI test suite",
+        "valid_from": (now - timedelta(hours=1)).isoformat(),
+        "valid_until": (now + timedelta(days=1)).isoformat(),
+        "allow_active_checks": True,
+        "rate_limit_rps": 50.0,
+        "in_scope_domains": ["in-scope.lab.test"],
+        "in_scope_ips": [f"{lab['ip']}/32"],
+        "allowed_ports": [LAB_PORT],
+        "allowed_tools": ["curl", "nmap", "httpx", "dig", "nuclei", "katana", "subfinder"],
+    }
+    payload.update(overrides)
+    response = client.post("/api/v1/engagements", json=payload)
+    assert response.status_code == 201, response.text
+    engagement_id = response.json()["id"]
+    activated = client.patch(f"/api/v1/engagements/{engagement_id}", json={"status": "active"})
+    assert activated.status_code == 200, activated.text
+    return activated.json()
+
+
+def _wait_agent_status(
+    client: TestClient, run_id: str, statuses: set[str], timeout: float = 240.0
+) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    last: dict[str, Any] | None = None
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/v1/agent-runs/{run_id}")
+        assert response.status_code == 200, response.text
+        last = response.json()
+        if last["status"] in statuses:
+            return last
+        time.sleep(0.25)
+    raise AssertionError(f"agent run {run_id} did not reach {statuses} within {timeout}s: {last}")
+
+
+def _ensure_mock_profile(client: TestClient) -> None:
+    existing = client.get("/api/v1/llm/profiles").json()["items"]
+    if any(item["name"] == "mock" for item in existing):
+        return
+    created = client.post(
+        "/api/v1/llm/profiles",
+        json={"name": "mock", "provider": "mock", "model": "mock-planner", "priority": 10},
+    )
+    assert created.status_code == 201, created.text
+
+
+def test_agent_run_with_mock_llm_plans_executes_and_reports(
+    client: TestClient, lab: dict[str, Any]
+) -> None:
+    _ensure_mock_profile(client)
+    engagement = _create_agent_engagement(client, lab)
+    created = client.post(
+        "/api/v1/agent-runs",
+        json={
+            "engagement_id": engagement["id"],
+            "goal": "Probe the lab web root and check the allowed port",
+            "planner_profile": "mock",
+            "reporter_profile": "mock",
+            "budget": {"max_tool_calls": 3, "max_wall_seconds": 240, "max_steps": 3},
+        },
+    )
+    assert created.status_code == 201, created.text
+    run_id = created.json()["id"]
+    final = _wait_agent_status(
+        client, run_id, {"succeeded", "failed", "budget_exhausted", "cancelled"}
+    )
+    assert final["status"] == "succeeded", final
+    assert final["error"] is None
+    assert final["plan"]["planner_profile"] == "mock"
+    assert [step["tool"] for step in final["steps"]] == ["curl", "nmap"]
+    assert [step["status"] for step in final["steps"]] == ["done", "done"]
+    assert [step["decision_verdict"] for step in final["steps"]] == ["allow", "allow"]
+    curl_step, nmap_step = final["steps"]
+    assert curl_step["target"] == "http://in-scope.lab.test:8080/"
+    assert curl_step["run_id"] and curl_step["task_id"]
+    assert curl_step["summary"]["result"]["status_code"] == 200
+    assert curl_step["summary"]["evidence_count"] >= 1
+    assert nmap_step["target"] == lab["ip"]
+    assert any(port["port"] == LAB_PORT for port in nmap_step["summary"]["result"]["open_ports"]), (
+        nmap_step
+    )
+    assert nmap_step["summary"]["findings_new"] >= 1
+    usage = final["usage"]
+    assert usage["tool_calls"] == 2 and usage["llm_calls"] == 2
+    assert usage["steps_executed"] == 2 and usage["steps_failed"] == 0
+    assert usage["total_tokens"] > 0
+    assert final["result"]["summary"].startswith("Mock provider summary")
+    assert final["result"]["statistics"]["done"] == 2
+    kinds = [event["kind"] for event in final["events"]]
+    assert kinds.count("step.started") == 2 and kinds.count("step.finished") == 2
+    assert kinds.count("llm.called") == 2 and kinds[-1] == "run.finished"
+    assert kinds.index("plan.created") < kinds.index("step.started")
+
+    # The internal sandbox runs produced evidence and verified findings for the engagement.
+    findings = client.get(f"/api/v1/findings?engagement_id={engagement['id']}&limit=200").json()
+    verified = [item for item in findings["items"] if item["status"] == "verified"]
+    assert any(
+        item["source_tool"] == "curl" and item["category"] == "headers" for item in verified
+    ), verified
+    port_finding = next(
+        item
+        for item in verified
+        if item["source_tool"] == "nmap" and item["parameter"] == f"tcp/{LAB_PORT}"
+    )
+    assert port_finding["asset"] == lab["ip"] and port_finding["proof_requirement"] == "port_scan"
+    evidence = client.get(f"/api/v1/evidence?engagement_id={engagement['id']}").json()
+    assert {"http_exchange", "port_scan"} <= {item["kind"] for item in evidence["items"]}
+
+    # List/detail endpoints expose the persisted run.
+    listed = client.get(f"/api/v1/agent-runs?engagement_id={engagement['id']}").json()
+    assert listed["total"] == 1 and listed["items"][0]["id"] == run_id
+    audit = client.get("/api/v1/audit?limit=200").json()["items"]
+    events = {entry["event"] for entry in audit}
+    assert {"agent_run.created", "agent_run.started", "agent_run.finished"} <= events
+    finished = next(entry for entry in audit if entry["event"] == "agent_run.finished")
+    assert finished["details"]["status"] == "succeeded"
+    assert finished["details"]["steps_done"] == 2
+    assert client.get("/api/v1/audit/verify").json()["valid"] is True
+
+
+def test_agent_run_waits_for_operator_approval_then_resumes(
+    client: TestClient, lab: dict[str, Any]
+) -> None:
+    _ensure_mock_profile(client)
+    engagement = _create_agent_engagement(
+        client,
+        lab,
+        name="ATREI E2E agent approvals",
+        allow_active_checks=False,
+    )
+    created = client.post(
+        "/api/v1/agent-runs",
+        json={
+            "engagement_id": engagement["id"],
+            "goal": "Check the lab with approval required for active checks",
+            "planner_profile": "mock",
+            "budget": {"max_tool_calls": 3, "max_wall_seconds": 240, "max_steps": 3},
+        },
+    )
+    assert created.status_code == 201, created.text
+    run_id = created.json()["id"]
+    paused = _wait_agent_status(
+        client, run_id, {"awaiting_approval", "failed", "succeeded"}, timeout=90
+    )
+    assert paused["status"] == "awaiting_approval", paused
+    # curl is ALLOW but execution waits until the ASK step is decided; nmap is ASK.
+    assert [step["status"] for step in paused["steps"]] == ["pending", "awaiting_approval"]
+    assert [step["decision_verdict"] for step in paused["steps"]] == ["allow", "ask"]
+    assert paused["steps"][1]["decision_rule"] == "action.active_check_approval"
+    assert all(step["run_id"] is None for step in paused["steps"])
+    assert paused["result"] is None
+    approvals = paused["approvals"]
+    assert len(approvals) == 1 and approvals[0]["status"] == "pending"
+    approval = approvals[0]
+    assert approval["action"]["tool"] == "nmap" and approval["action"]["target"] == lab["ip"]
+
+    pending = client.get(
+        f"/api/v1/approvals?status=pending&engagement_id={engagement['id']}"
+    ).json()
+    assert pending["total"] == 1 and pending["items"][0]["id"] == approval["id"]
+
+    decided = client.post(
+        f"/api/v1/approvals/{approval['id']}/decision",
+        json={"decision": "approve", "note": "Approved for the E2E lab"},
+    )
+    assert decided.status_code == 200, decided.text
+    assert decided.json()["status"] == "approved"
+    assert decided.json()["decided_by"] == "operator"
+
+    final = _wait_agent_status(
+        client, run_id, {"succeeded", "failed", "budget_exhausted", "cancelled"}
+    )
+    assert final["status"] == "succeeded", final
+    assert [step["status"] for step in final["steps"]] == ["done", "done"]
+    assert final["steps"][0]["summary"]["result"]["status_code"] == 200
+    assert any(
+        port["port"] == LAB_PORT for port in final["steps"][1]["summary"]["result"]["open_ports"]
+    )
+    assert final["approvals"][0]["status"] == "approved"
+    assert final["usage"]["tool_calls"] == 2
+    assert "approval.approved" in [event["kind"] for event in final["events"]]
+    again = client.post(
+        f"/api/v1/approvals/{approval['id']}/decision", json={"decision": "approve"}
+    )
+    assert again.status_code == 409
+
+    audit = client.get("/api/v1/audit?limit=200").json()["items"]
+    events = {entry["event"] for entry in audit}
+    assert {"approval.approved", "agent_run.finished"} <= events
+    assert client.get("/api/v1/audit/verify").json()["valid"] is True

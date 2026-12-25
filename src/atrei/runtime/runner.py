@@ -281,7 +281,9 @@ class RunManager:
                     tool = task.tool
                     target = task.target
                     engagement = session.get(Engagement, run.engagement_id)
-                    denial = self._task_policy_denial(engagement, tool, target)
+                    denial = self._task_policy_denial(
+                        engagement, tool, target, approved=bool(task.approval_granted)
+                    )
                     if denial is not None:
                         task.status = "failed"
                         task.error = denial
@@ -597,7 +599,7 @@ class RunManager:
         )
 
     def _task_policy_denial(
-        self, engagement: Engagement | None, tool: str, target: str
+        self, engagement: Engagement | None, tool: str, target: str, *, approved: bool = False
     ) -> str | None:
         if engagement is None:
             return "engagement no longer exists"
@@ -609,9 +611,12 @@ class RunManager:
             return f"tool '{tool}' is not available in the sandbox runtime"
         action = Action(tool=tool, action_class=spec.action_class, target=target)
         decision = self.policy_engine.evaluate(action, policy_context_from_engagement(engagement))
-        if decision.verdict != Verdict.ALLOW:
-            return f"policy blocked task at runtime: {decision.reason} ({decision.rule_id})"
-        return None
+        if decision.verdict == Verdict.ALLOW:
+            return None
+        if approved and decision.verdict == Verdict.ASK:
+            # The operator explicitly approved this ASK-level action in the approval queue.
+            return None
+        return f"policy blocked task at runtime: {decision.reason} ({decision.rule_id})"
 
     def _store_task_result(
         self,

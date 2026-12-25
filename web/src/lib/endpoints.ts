@@ -1,5 +1,10 @@
 import { api } from "./api";
 import type {
+  AgentApproval,
+  AgentApprovalList,
+  AgentRunCreate,
+  AgentRunDetail,
+  AgentRunList,
   AuditList,
   AuditVerification,
   AuthResponse,
@@ -17,6 +22,9 @@ import type {
   FindingList,
   FindingSeverity,
   FindingStatus,
+  LLMProfile,
+  LLMProfileCreate,
+  LLMProfileList,
   PolicyCheckRequest,
   PolicyDecision,
   PolicyRulesResponse,
@@ -160,6 +168,46 @@ export const reportsApi = {
     api.post<ReportOut>("/reports", payload),
   downloadUrl: (id: string, format: "html" | "json", download = false) =>
     `/api/v1/reports/${encodeURIComponent(id)}/download?format=${format}${download ? "&download=true" : ""}`,
+};
+
+export const llmApi = {
+  list: () => api.get<LLMProfileList>("/llm/profiles"),
+  create: (payload: LLMProfileCreate) => api.post<LLMProfile>("/llm/profiles", payload),
+  update: (
+    id: string,
+    payload: Partial<LLMProfileCreate> & { enabled?: boolean; clear_api_key?: boolean },
+  ) => api.patch<LLMProfile>(`/llm/profiles/${encodeURIComponent(id)}`, payload),
+  remove: (id: string) => api.delete(`/llm/profiles/${encodeURIComponent(id)}`),
+};
+
+export const agentApi = {
+  list: (params: { engagement_id?: string; limit?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (params.engagement_id) {
+      query.set("engagement_id", params.engagement_id);
+    }
+    query.set("limit", String(params.limit ?? 50));
+    return api.get<AgentRunList>(`/agent-runs?${query.toString()}`);
+  },
+  get: (id: string) => api.get<AgentRunDetail>(`/agent-runs/${encodeURIComponent(id)}`),
+  create: (payload: AgentRunCreate) => api.post<AgentRunDetail>("/agent-runs", payload),
+  cancel: (id: string) => api.post<AgentRunDetail>(`/agent-runs/${encodeURIComponent(id)}/cancel`),
+};
+
+export const approvalsApi = {
+  list: (params: { status?: string; engagement_id?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (params.status) {
+      query.set("status", params.status);
+    }
+    if (params.engagement_id) {
+      query.set("engagement_id", params.engagement_id);
+    }
+    const suffix = query.toString();
+    return api.get<AgentApprovalList>(`/approvals${suffix ? `?${suffix}` : ""}`);
+  },
+  decide: (id: string, payload: { decision: "approve" | "deny"; note?: string }) =>
+    api.post<AgentApproval>(`/approvals/${encodeURIComponent(id)}/decision`, payload),
 };
 
 export const systemApi = {

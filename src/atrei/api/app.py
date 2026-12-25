@@ -15,13 +15,15 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from atrei import __version__
+from atrei.agent import AgentManager
 from atrei.api.deps import CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE
-from atrei.api.routes import audit, auth, engagements, findings, policy, runs, system
+from atrei.api.routes import agents, audit, auth, engagements, findings, policy, runs, system
 from atrei.audit import AuditService
 from atrei.config import Settings, get_settings
 from atrei.db.migrate import run_migrations
 from atrei.db.models import User
 from atrei.db.session import create_db_engine, make_session_factory
+from atrei.llm import LLMRouter, SecretBox
 from atrei.policy.engine import PolicyEngine
 from atrei.runtime import RunManager
 from atrei.security import LoginThrottle, hash_token
@@ -182,6 +184,19 @@ def create_app(
     run_manager.recover_stale()
     app.state.runs = run_manager
 
+    secret_box = SecretBox.from_key_file(resolved.data_dir / "llm.key")
+    llm_router = LLMRouter(session_factory, secret_box)
+    app.state.secret_box = secret_box
+    app.state.llm_router = llm_router
+    app.state.agents = AgentManager(
+        resolved,
+        session_factory,
+        audit_service,
+        app.state.policy_engine,
+        run_manager,
+        llm_router,
+    )
+
     with session_factory() as session:
         initialized = bool(session.scalar(select(func.count()).select_from(User)))
     if initialized:
@@ -208,6 +223,9 @@ def create_app(
         findings.evidence_router,
         findings.findings_router,
         findings.reports_router,
+        agents.llm_router,
+        agents.agent_router,
+        agents.approvals_router,
     ):
         app.include_router(router, prefix=API_PREFIX)
 

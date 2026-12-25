@@ -10,6 +10,7 @@ import { ApiError } from "./lib/api";
 import { authApi } from "./lib/endpoints";
 import { errorText } from "./lib/errors";
 import type { AuthResponse, AuthStatus } from "./lib/types";
+import { AgentPage } from "./pages/AgentPage";
 import { AuditPage } from "./pages/AuditPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { EngagementsPage } from "./pages/EngagementsPage";
@@ -19,7 +20,15 @@ import { PolicyPage } from "./pages/PolicyPage";
 import { RunsPage } from "./pages/RunsPage";
 import { SetupPage } from "./pages/SetupPage";
 
-const ROUTES: RouteName[] = ["dashboard", "engagements", "runs", "findings", "policy", "audit"];
+const ROUTES: RouteName[] = [
+  "dashboard",
+  "engagements",
+  "runs",
+  "findings",
+  "agent",
+  "policy",
+  "audit",
+];
 
 function parseRoute(hash: string): RouteName {
   const cleaned = hash.replace(/^#\/?/, "").split(/[?/]/)[0] ?? "";
@@ -181,6 +190,7 @@ export function App() {
         />
       )}
       {route === "findings" && <FindingsPage initialEngagementId={findingsEngagementId} />}
+      {route === "agent" && <AgentPage />}
       {route === "policy" && <PolicyPage />}
       {route === "audit" && <AuditPage />}
       {auth.isFetching && !auth.isStale && (

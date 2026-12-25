@@ -6,6 +6,11 @@ import { App } from "../App";
 import { ToastProvider } from "../components/Toast";
 import { createQueryClient } from "../lib/queryClient";
 import type {
+  AgentApproval,
+  AgentEvent,
+  AgentRun,
+  AgentRunDetail,
+  AgentStep,
   AuditEntry,
   AuditVerification,
   AuthStatus,
@@ -21,6 +26,7 @@ import type {
   FindingEvent,
   FindingEvidenceLink,
   FindingList,
+  LLMProfile,
   PolicyDecision,
   PolicyRulesResponse,
   ReportOut,
@@ -512,4 +518,164 @@ export function reportFixture(overrides: Partial<ReportOut> = {}): ReportOut {
     created_at: "2026-01-02T10:10:00Z",
     ...overrides,
   };
+}
+
+
+export function llmProfileFixture(overrides: Partial<LLMProfile> = {}): LLMProfile {
+  return {
+    id: "prof-1",
+    name: "mock",
+    provider: "mock",
+    model: "mock-planner",
+    base_url: null,
+    has_api_key: false,
+    api_key_hint: null,
+    input_cost_per_1k: 0,
+    output_cost_per_1k: 0,
+    max_output_tokens: 1024,
+    temperature: 0.2,
+    timeout_seconds: 30,
+    priority: 100,
+    enabled: true,
+    created_at: "2026-01-02T10:00:00Z",
+    updated_at: "2026-01-02T10:00:00Z",
+    ...overrides,
+  };
+}
+
+export function agentEventFixture(overrides: Partial<AgentEvent> = {}): AgentEvent {
+  return {
+    id: 1,
+    ts: "2026-01-02T10:00:01Z",
+    kind: "run.started",
+    message: "Agent run started.",
+    details: {},
+    ...overrides,
+  };
+}
+
+export function agentStepFixture(overrides: Partial<AgentStep> = {}): AgentStep {
+  return {
+    id: "step-1",
+    position: 0,
+    tool: "curl",
+    target: "http://example.com/",
+    action_class: "read_only_probe",
+    rationale: "Probe the primary URL.",
+    status: "pending",
+    decision_verdict: "allow",
+    decision_rule: "action.read_only",
+    decision_reason: "Read-only probe in scope.",
+    approval_required: false,
+    run_id: null,
+    task_id: null,
+    summary: {},
+    error: null,
+    created_at: "2026-01-02T10:00:02Z",
+    started_at: null,
+    finished_at: null,
+    ...overrides,
+  };
+}
+
+export function agentApprovalFixture(overrides: Partial<AgentApproval> = {}): AgentApproval {
+  return {
+    id: "approval-1",
+    agent_run_id: "run-agent-1",
+    step_id: "step-2",
+    engagement_id: "eng-1",
+    status: "pending",
+    action: {
+      tool: "nmap",
+      target: "10.20.0.5",
+      action_class: "active_check",
+      step_position: 1,
+    },
+    rationale: "Check the engagement's allowed ports.",
+    requested_at: "2026-01-02T10:00:02Z",
+    expires_at: "2026-01-03T10:00:02Z",
+    decided_at: null,
+    decided_by: null,
+    note: "",
+    ...overrides,
+  };
+}
+
+export function agentDetailFixture(overrides: Partial<AgentRunDetail> = {}): AgentRunDetail {
+  return {
+    id: "run-agent-1",
+    engagement_id: "eng-1",
+    goal: "Map the lab web root and check allowed ports",
+    status: "awaiting_approval",
+    planner_profile: "mock",
+    worker_profile: "mock",
+    reporter_profile: "mock",
+    budget: {
+      max_tokens: 12000,
+      max_cost_usd: 1,
+      max_wall_seconds: 600,
+      max_tool_calls: 8,
+      max_steps: 8,
+    },
+    usage: {
+      input_tokens: 120,
+      output_tokens: 60,
+      total_tokens: 180,
+      cost_usd: 0,
+      llm_calls: 1,
+      tool_calls: 0,
+      steps_total: 2,
+      steps_executed: 0,
+      steps_failed: 0,
+      steps_denied: 0,
+      steps_skipped: 0,
+      elapsed_ms: 1200,
+    },
+    plan: {
+      summary: "Read-only probe and a safe port check.",
+      steps: [
+        { tool: "curl", target: "http://example.com/", rationale: "Probe the primary URL." },
+        { tool: "nmap", target: "10.20.0.5", rationale: "Check allowed ports." },
+      ],
+      proposed: 2,
+      planner_profile: "mock",
+      model: "mock-planner",
+    },
+    result: null,
+    error: null,
+    cancel_requested: false,
+    created_by: "operator",
+    created_at: "2026-01-02T10:00:00Z",
+    started_at: "2026-01-02T10:00:01Z",
+    finished_at: null,
+    steps: [
+      agentStepFixture(),
+      agentStepFixture({
+        id: "step-2",
+        position: 1,
+        tool: "nmap",
+        target: "10.20.0.5",
+        action_class: "active_check",
+        rationale: "Check the engagement's allowed ports.",
+        status: "awaiting_approval",
+        decision_verdict: "ask",
+        decision_rule: "action.active_check_approval",
+        decision_reason: "Active checks require approval unless the engagement allows them.",
+        approval_required: true,
+      }),
+    ],
+    approvals: [agentApprovalFixture()],
+    events: [
+      agentEventFixture(),
+      agentEventFixture({ id: 2, kind: "llm.called", message: "LLM call (planner) via profile 'mock' (mock-planner)" }),
+      agentEventFixture({ id: 3, kind: "plan.created", message: "Planner proposed 2 step(s): Read-only probe and a safe port check." }),
+      agentEventFixture({ id: 4, kind: "approval.requested", message: "Approval requested for step 1: nmap -> 10.20.0.5" }),
+    ],
+    ...overrides,
+  };
+}
+
+export function agentRunFixture(overrides: Partial<AgentRun> = {}): AgentRun {
+  const { steps: _steps, approvals: _approvals, events: _events, ...run } = agentDetailFixture();
+  return { ...run, ...overrides };
 }

@@ -164,10 +164,60 @@ stored evidence; “verified” is gated by code, not by a model or a UI convent
 
 Rationale and trade-offs: [ADR 0005](adr/0005-evidence-findings-reports.md).
 
+### Agent runtime (`src/atrei/llm/`, `agent/`, `services/{llm,agents}.py`) — implemented in M3
+
+The LLM proposes; deterministic code decides; the sandbox executes; a reporter summarizes.
+
+- **LLM provider abstraction** (`llm/`): `OpenAIProvider` (also OpenAI-compatible endpoints via
+  `base_url`), `AnthropicProvider`, `OllamaProvider`, an offline scriptable `MockProvider`, a thin
+  `LLMRouter` with failover (named profile first, then remaining enabled profiles by priority;
+  round-robin start when no profile is named) and per-attempt logs without secrets. Profiles
+  (`llm_profiles`) keep provider, model, base URL, pricing per 1k tokens, limits, priority, enabled
+  flag, and the API key Fernet-encrypted at rest with `<data_dir>/llm.key` (`0600`); the API only
+  exposes `has_api_key` and a 4-character hint.
+- **Agent run state machine** (`agent/manager.py`, `AgentManager`):
+  `queued → planning → [awaiting_approval] → running → reporter → succeeded | failed | cancelled |
+  budget_exhausted`.
+  - **Planning**: the planner LLM receives engagement scope, the fixed sandbox catalog, operator
+    goal, candidate in-scope URLs/IPs and budget limits, and must return strict JSON steps. The
+    output is parsed defensively; invalid output fails the run (`plan.invalid`).
+  - **Policy + approvals**: every proposed step is validated against the catalog/engagement
+    `allowed_tools`, normalized with `build_invocation`, deduplicated, and evaluated by the policy
+    engine. `DENY` steps are recorded as denied and never executed; `ASK` steps create pending
+    `agent_approvals` (exact tool/target/action class/rationale, TTL = min(24 h, engagement
+    validity)) and pause the run before any step executes. An operator approves or denies via API
+    or CLI; decisions are audited, appended to the timeline, and when no approval is pending the
+    run thread resumes automatically. Approved `ASK` steps are only accepted for that exact
+    verdict, never for `DENY` (`plan_run(..., allow_ask=True)` + `run_tasks.approval_granted`).
+  - **Execution**: allowed/approved steps run sequentially through `RunManager` as short internal
+    recon runs (one per step, `created_by="agent:<id>"`), inheriting M1 isolation/gateway and M2
+    evidence/findings. `agent_steps.run_id/task_id` links the intended plan to the executed run —
+    the dual view of plan decisions vs. observed execution.
+  - **Budgets**: `max_tokens`, `max_cost_usd`, `max_wall_seconds`, `max_tool_calls`, `max_steps`
+    with safe defaults (12 000 / $1.00 / 600 s / 8 / 8). Checked before and after every LLM call and
+    before every step; exhaustion aborts fail-closed with `budget_exhausted`.
+  - **Reporting**: the reporter LLM receives statistics and truncated step output wrapped as
+    untrusted data; if it fails, a deterministic fallback summary is stored. `agent_runs.result`
+    keeps the summary, reporter profile/model and statistics.
+  - **Timeline & audit**: `agent_events` stores an append-only timeline (`run.started`,
+    `llm.called/failed`, `plan.created/invalid/empty`, `step.planned/denied/started/finished/failed`,
+    `approval.requested/approved/denied/expired`, `budget.exhausted`, `run.finished`); API writes
+    are audited (`llm_profile.*`, `agent_run.created`, `agent_run.cancel_requested`,
+    `approval.approved/denied`) and the runtime records `agent_run.started/finished`.
+  - **Cancellation** marks the run, cancels the active internal sandbox run, expires pending
+    approvals, skips pending/awaiting steps and finalizes `cancelled`.
+- **API/CLI/console**: `/api/v1/llm/profiles`, `/api/v1/agent-runs`, `/api/v1/approvals`;
+  `atrei llm list|add|remove`, `atrei agent start|list|show|cancel`,
+  `atrei approvals list|approve|deny` (keys supplied via env var); console **Agent** page with
+  profile manager, run form with budgets, run list/detail polling, pending approval cards, steps
+  table, reporter summary and timeline.
+
+Rationale: [ADR 0006](adr/0006-agent-runtime-goals-plan-policy-approvals.md).
+
 ### API (`src/atrei/api/`)
 
 FastAPI with `/api/v1` routes for auth, engagements, policy, audit, system status, tools, runs,
-evidence, findings and reports.
+evidence, findings, reports, LLM profiles, agent runs and approvals.
 OpenAPI and Swagger/ReDoc are available at `/api/docs` and `/api/redoc` (loopback only). The
 built React console is served from `/` when present.
 
@@ -226,8 +276,11 @@ results, filter egress decisions, jump to findings), **Findings** (M2: filters b
 engagement/status/severity, severity and status badges, detail with CWE/CVSS, verification reason,
 triage note and status actions, evidence links with redacted content viewer and per-evidence
 integrity verification, history table, report generation in CS/EN and download links), policy
-tester with rule catalog, and audit log with chain verification. Styling is a custom,
-dependency-free dark theme in `web/src/styles.css`.
+tester with rule catalog, **Agent** (M3: LLM profile manager, new-run form with engagement,
+planner/reporter profile, goal and budgets, run list with polling, detail with usage-vs-budget
+cards, pending approval cards with approve/deny and note, plan steps table with policy verdicts
+and linked sandbox runs, reporter summary and timeline, cancel), and audit log with chain
+verification. Styling is a custom, dependency-free dark theme in `web/src/styles.css`.
 
 ### CLI (`src/atrei/cli/main.py`)
 
@@ -243,8 +296,11 @@ Typer application:
 - `atrei findings list|show|status` — evidence-backed findings and triage
 - `atrei evidence list|show|verify` — evidence metadata, redacted content, integrity check
 - `atrei report generate|list|download` — Czech/English HTML + JSON report snapshots
+- `atrei llm list|add|remove` — LLM profiles (API key via `--api-key-env`, encrypted at rest)
+- `atrei agent start|list|show|cancel` — goal-driven agent runs (waits for approval/finish)
+- `atrei approvals list|approve|deny` — operator approval queue for ASK-level steps
 
-## Target runtime architecture (M3–M6)
+## Target runtime architecture (M4–M6)
 
 | Layer | Milestone | Responsibility |
 | --- | --- | --- |
@@ -254,6 +310,8 @@ Typer application:
 | Safe active checks | M2 ✅ | Bundled non-destructive `nuclei` templates (fixed GET probes), deterministic HTTP header/cookie and exposure analysis; deeper checks (safe `sqlmap` modes, TLS inspection, OAST) remain M4 |
 | Evidence & findings | M2 ✅ | Content-addressed redacted evidence, CWE/CVSS findings, dedupe, proof-gated `verified` rule, history and triage |
 | Reports | M2 ✅ / M5 | Czech/English self-contained HTML + JSON snapshots (M2); Markdown/SARIF exports and docs (M5) |
+| Agent runtime | M3 ✅ | `goals → planner → (policy / approvals) → sandbox steps → reporter`; OpenAI/Anthropic/Ollama/OpenAI-compatible/mock providers with encrypted keys, failover and rotation; budgets on by default, fail closed; approval queue; append-only timeline and audit |
+| Deeper web checks | M4 | API/HTTP coverage, safe read-only `sqlmap` detection modes, TLS inspection, safe OAST, session capture, coverage ledger |
 | Agent runtime | M3 | `goals → planner → workers → reporter`; LLM providers (OpenAI, Anthropic, compatible endpoints, Ollama) with failover, profile rotation, budgets, approvals and a mock provider for tests |
 | Web coverage | M4 | API/HTTP testing, safe OAST callback correlation, session capture (opt-in, never credential attacks), coverage ledger |
 | Ecosystem | M5 | Read-only MCP integrations, versioned skills pack, engagement memory, notifications, exports |

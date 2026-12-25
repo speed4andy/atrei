@@ -354,3 +354,7 @@
 - GitHub CLI authenticated as `speed4andy` via device flow (`repo,workflow` scopes) and the
   repo-local git credential helper (`!gh auth git-credential`); `scripts/publish.sh` fixed to
   avoid a duplicate `origin` remote when creating the repository.
+- CI follow-up: the GitHub Actions `e2e-docker` job runs on a rootless/userns-remapped Docker
+  daemon; the e2e lab fixture now makes only its mounted log directory/file writable
+  (`0777`/`0666`) so the lab no longer fails with `PermissionError` on `requests.jsonl`, and added
+  an egress probe plus lab logs to failure diagnostics. CI is green on the final commit.

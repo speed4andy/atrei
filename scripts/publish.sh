@@ -29,15 +29,12 @@ else
   git remote add origin "https://github.com/${REPO}.git"
 fi
 
-if [ "$(gh repo view "${REPO}" --json name -q .name 2>/dev/null || true)" = "atrei" ]; then
-  echo "Repository ${REPO} already exists; pushing main and tags."
-  git push -u origin main
-  git push --force origin refs/tags/"${TAG}"
-else
-  gh repo create "${REPO}" --public --source=. --remote=origin \
-    --description "ATREI — safe-by-default autonomous security assessment platform" --push
-  git push --force origin refs/tags/"${TAG}"
+if [ "$(gh repo view "${REPO}" --json name -q .name 2>/dev/null || true)" != "atrei" ]; then
+  gh repo create "${REPO}" --public \
+    --description "ATREI — safe-by-default autonomous security assessment platform"
 fi
+git push -u origin main
+git push --force origin refs/tags/"${TAG}"
 
 if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
   gh release upload "${TAG}" "dist/atrei-${VERSION}-py3-none-any.whl" "dist/atrei-${VERSION}.tar.gz" \

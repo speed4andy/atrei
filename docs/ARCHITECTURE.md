@@ -217,11 +217,13 @@ Rationale: [ADR 0006](adr/0006-agent-runtime-goals-plan-policy-approvals.md).
 ### Coverage ledger, OAST and retest (`services/{coverage,oast}.py`, `api_endpoints`, `oast_tokens`) — implemented in M4
 
 - **Coverage ledger**: OpenAPI 3.x JSON/YAML documents supplied by the operator (≤ 2 MB, parsed
-  offline, never fetched by the server) are imported into `api_endpoints` (method, path template,
+  offline, never fetched by the server) are imported into `api_endpoints` (method, path template
+  prefixed with the path of the applicable `servers[0].url`,
   operationId, summary, parameters, `auth_required` with root-security inheritance; unique per
   engagement, ≤ 500 operations). `build_coverage` merges spec endpoints with paths observed in
   evidence (`http_exchange`, `crawl_result`, `nuclei_match`), matches observed paths against path
-  templates (`/users/{id}` ↔ `/users/42`) and marks each entry `tested` (evidence count > 0 or a
+  templates (`/users/{id}` ↔ `/users/42`; a literal spec path such as `/users/me` takes precedence
+  over a templated one of the same method) and marks each entry `tested` (evidence count > 0 or a
   finding maps to the path) or `gap`, with evidence/finding/verified counts, max severity, totals
   and coverage percentage. API: `POST /engagements/{id}/api-spec`,
   `GET /engagements/{id}/coverage`; CLI `atrei coverage import|show`; console Coverage panel.

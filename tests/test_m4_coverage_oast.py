@@ -253,6 +253,128 @@ def test_coverage_ledger_merges_spec_evidence_and_findings(
             build_coverage(db, "missing")
 
 
+@pytest.mark.parametrize(
+    ("servers", "expected"),
+    [
+        ([{"url": "https://api.example.com/v1"}], "/v1/users"),
+        ([{"url": "/api/v3/"}], "/api/v3/users"),
+        ([{"url": "./v1"}], "/v1/users"),
+        ([{"url": "https://api.example.com"}], "/users"),
+        ([{"url": "/"}], "/users"),
+        ([], "/users"),
+        (
+            [
+                {
+                    "url": "{scheme}://api.example.com/{base}",
+                    "variables": {"scheme": {"default": "https"}, "base": {"default": "v2"}},
+                }
+            ],
+            "/v2/users",
+        ),
+        ([{"url": "/v1"}, {"url": "/v2"}], "/v1/users"),
+        ([{"url": "api.example.com"}], "/users"),
+        ([{"url": "api.example.com/v1"}], "/v1/users"),
+        ([{"url": "localhost/api"}], "/api/users"),
+        ([{"url": "localhost:8000/api"}], "/api/users"),
+        ([{"url": "backend:8080"}], "/users"),
+        ([{"url": "127.0.0.1/api"}], "/api/users"),
+        ([{"url": "v1"}], "/v1/users"),
+        ([{"url": "v1.0"}], "/v1.0/users"),
+    ],
+)
+def test_import_openapi_prefixes_server_base_path(
+    db_env: tuple[Settings, sessionmaker[Session]], servers: list[Any], expected: str
+) -> None:
+    _settings, factory = db_env
+    document = {"openapi": "3.0.3", "servers": servers, "paths": {"/users": {"get": {}}}}
+    with factory() as db:
+        engagement = engagement_row(db)
+        import_openapi_spec(db, engagement.id, json.dumps(document))
+        assert [e["path"] for e in build_coverage(db, engagement.id)["entries"]] == [expected]
+
+
+def test_import_openapi_most_specific_servers_wins(
+    db_env: tuple[Settings, sessionmaker[Session]],
+) -> None:
+    _settings, factory = db_env
+    document = {
+        "openapi": "3.0.3",
+        "servers": [{"url": "/v1"}],
+        "paths": {
+            "/a": {"get": {}},
+            "/b": {"servers": [{"url": "/files"}], "get": {}, "put": {"servers": [{"url": "/up"}]}},
+        },
+    }
+    with factory() as db:
+        engagement = engagement_row(db)
+        import_openapi_spec(db, engagement.id, json.dumps(document))
+        entries = build_coverage(db, engagement.id)["entries"]
+        assert {(e["method"], e["path"]) for e in entries} == {
+            ("GET", "/v1/a"),
+            ("GET", "/files/b"),
+            ("PUT", "/up/b"),
+        }
+
+
+def test_import_of_second_spec_keeps_the_first_specs_endpoint(
+    db_env: tuple[Settings, sessionmaker[Session]],
+) -> None:
+    _settings, factory = db_env
+    first = {"openapi": "3.0.3", "paths": {"/health": {"get": {"summary": "Core"}}}}
+    second = {
+        "openapi": "3.0.3",
+        "servers": [{"url": "/billing"}],
+        "paths": {"/health": {"get": {"summary": "Billing"}}},
+    }
+    with factory() as db:
+        engagement = engagement_row(db)
+        import_openapi_spec(db, engagement.id, json.dumps(first))
+        import_openapi_spec(db, engagement.id, json.dumps(second))
+        entries = build_coverage(db, engagement.id)["entries"]
+        assert {e["path"]: e["summary"] for e in entries} == {
+            "/health": "Core",
+            "/billing/health": "Billing",
+        }
+
+
+def test_coverage_prefers_literal_path_over_template(
+    db_env: tuple[Settings, sessionmaker[Session]],
+) -> None:
+    settings, factory = db_env
+    paths = {"/users/me": {"get": {}}, "/users/{id}": {"get": {}, "delete": {}}}
+    with factory() as db:
+        engagement = engagement_row(db)
+        import_openapi_spec(db, engagement.id, json.dumps({"openapi": "3.0.3", "paths": paths}))
+        for method in ("GET", "DELETE", "POST"):
+            store_evidence(
+                db,
+                evidence_dir=settings.evidence_dir,
+                engagement_id=engagement.id,
+                kind="http_exchange",
+                title=f"{method} me",
+                content="x",
+                details={"url": "http://example.com/users/me", "method": method},
+            )
+        create_or_update_finding(
+            db,
+            engagement_id=engagement.id,
+            title="Own profile leaks data",
+            severity="low",
+            category="exposure",
+            asset="http://example.com/users/me",
+            proof_requirement="http_exchange",
+        )
+        entries = build_coverage(db, engagement.id)["entries"]
+        assert {(e["method"], e["path"]): (e["status"], e["finding_count"]) for e in entries} == {
+            ("GET", "/users/me"): ("tested", 1),
+            ("GET", "/users/{id}"): ("gap", 0),
+            # No literal DELETE operation exists, so the template still matches.
+            ("DELETE", "/users/{id}"): ("tested", 1),
+            # A method the spec lacks keeps its own observed entry.
+            ("POST", "/users/me"): ("tested", 1),
+        }
+
+
 # --------------------------------------------------------------------------- coverage API
 
 

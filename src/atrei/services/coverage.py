@@ -26,6 +26,7 @@ MAX_SPEC_BYTES = 2_000_000
 MAX_PARAMETERS = 50
 _TEMPLATE_PARAM = re.compile(r"\{[^/}]+\}")
 _PLACEHOLDER = "__ATREI_PATH_PARAM__"
+_SCHEMELESS_HOST = re.compile(r"localhost|[^/]+:\d+|(\d{1,3}\.){3}\d{1,3}|([\w-]+\.)+[A-Za-z]{2,}")
 
 
 class CoverageError(ValueError):
@@ -52,12 +53,67 @@ def _template_regex(path: str) -> re.Pattern[str]:
     return re.compile("^" + escaped + "/?$")
 
 
+def _matching_entries(
+    ledger: dict[tuple[str, str], dict[str, Any]], path: str, method: str | None = None
+) -> list[dict[str, Any]]:
+    """Ledger entries an observed ``path`` counts towards.
+
+    As in OpenAPI, a literal spec path (``/users/me``) takes precedence over a templated one
+    (``/users/{id}``) of the same method, so a request for the former does not mark the latter
+    as tested.
+    """
+    matches = [
+        entry
+        for entry in ledger.values()
+        if (method is None or entry["method"] == method) and entry["_matcher"].match(path)
+    ]
+    literal_methods = {
+        entry["method"]
+        for entry in matches
+        if entry["source"] == "openapi" and not _TEMPLATE_PARAM.search(entry["path"])
+    }
+    return [
+        entry
+        for entry in matches
+        if not (
+            entry["source"] == "openapi"
+            and entry["method"] in literal_methods
+            and _TEMPLATE_PARAM.search(entry["path"])
+        )
+    ]
+
+
 def _path_from_url(url: str) -> str | None:
     try:
         parts = urlsplit(url)
     except ValueError:
         return None
     return _normalise_path(parts.path or "/")
+
+
+def _server_base_path(servers: Any) -> str:
+    """Path prefix of the first OpenAPI Server Object, with variables set to their defaults.
+
+    Operation paths are relative to the server URL (``https://host/v1`` + ``/users``), while
+    captured evidence carries the full request path.
+    """
+    if not isinstance(servers, list) or not servers or not isinstance(servers[0], dict):
+        return ""
+    url = str(servers[0].get("url") or "")
+    variables = servers[0].get("variables")
+    if isinstance(variables, dict):
+        for name, variable in variables.items():
+            if isinstance(variable, dict) and "default" in variable:
+                url = url.replace(f"{{{name}}}", str(variable["default"]))
+    if _SCHEMELESS_HOST.fullmatch(url.split("/", 1)[0]):
+        url = "//" + url
+    try:
+        path = urlsplit(url).path
+    except ValueError:
+        return ""
+    # A relative URL such as "v1" or "./v1" is still a path prefix.
+    segments = [segment for segment in path.split("/") if segment not in {"", "."}]
+    return "/" + "/".join(segments) if segments else ""
 
 
 def import_openapi_spec(
@@ -90,15 +146,15 @@ def import_openapi_spec(
     for raw_path, item in paths.items():
         if not isinstance(item, dict) or not isinstance(raw_path, str):
             continue
-        path = _normalise_path(raw_path)
-        if not path.startswith("/") or len(path) > 512:
-            continue
         raw_common = item.get("parameters")
         common_parameters: list[Any] = raw_common if isinstance(raw_common, list) else []
         for method in HTTP_METHODS:
             operation = item.get(method)
             if not isinstance(operation, dict):
                 continue
+            # The most specific "servers" wins: operation, then path item, then document.
+            servers = operation.get("servers") or item.get("servers") or document.get("servers")
+            path = _normalise_path(_server_base_path(servers) + _normalise_path(raw_path))
             parameters: list[str] = []
             raw_op = operation.get("parameters")
             op_parameters: list[Any] = raw_op if isinstance(raw_op, list) else []
@@ -233,17 +289,11 @@ def build_coverage(db: Session, engagement_id: str) -> dict[str, Any]:
             "max_severity": None,
         }
     for method, path in discovered:
-        matched = any(
-            entry["method"] == method and entry["_matcher"].match(path) for entry in ledger.values()
-        )
-        if matched:
-            for entry in ledger.values():
-                if entry["method"] == method and entry["_matcher"].match(path):
-                    entry["discovered"] = True
-            continue
-        key = (method, path)
-        if key not in ledger:
-            ledger[key] = {
+        matched = _matching_entries(ledger, path, method)
+        for entry in matched:
+            entry["discovered"] = True
+        if not matched:
+            ledger[(method, path)] = {
                 "method": method,
                 "path": path,
                 "source": "observed",
@@ -265,14 +315,11 @@ def build_coverage(db: Session, engagement_id: str) -> dict[str, Any]:
         if asset_path is not None:
             finding_paths.append((finding, asset_path))
 
-    for entry in ledger.values():
-        matcher: re.Pattern[str] = entry["_matcher"]
-        for method, path in tested:
-            if method == entry["method"] and matcher.match(path):
-                entry["evidence_count"] += 1
-        for finding, path in finding_paths:
-            if not matcher.match(path):
-                continue
+    for method, path in tested:
+        for entry in _matching_entries(ledger, path, method):
+            entry["evidence_count"] += 1
+    for finding, path in finding_paths:
+        for entry in _matching_entries(ledger, path):
             entry["finding_count"] += 1
             if finding.status == "verified":
                 entry["verified_findings"] += 1
@@ -282,6 +329,7 @@ def build_coverage(db: Session, engagement_id: str) -> dict[str, Any]:
                 current, 99
             ):
                 entry["max_severity"] = severity
+    for entry in ledger.values():
         entry["status"] = (
             "tested" if entry["evidence_count"] > 0 or entry["finding_count"] > 0 else "gap"
         )

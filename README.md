@@ -267,10 +267,13 @@ flowchart LR
 
 - **Coverage ledger**: import an OpenAPI 3.x document (JSON/YAML, offline, ≤ 2 MB, ≤ 500
   operations) via the console Coverage panel, `POST /api/v1/engagements/{id}/api-spec` or
-  `atrei coverage import`; the ledger merges spec endpoints with paths observed in evidence
+  `atrei coverage import`; endpoint paths include the base path of the spec's first `servers`
+  URL, and the ledger merges them with paths observed in evidence
   (`http_exchange`, `crawl_result`, `nuclei_match`, path-template matching `/users/{id}` ↔
   `/users/42`) and marks each endpoint `tested` or `gap` with evidence/finding counts, max severity
-  and coverage percentage.
+  and coverage percentage. Imports only add or update endpoints: after upgrading, re-importing a
+  spec whose `servers` URL has a base path adds the prefixed endpoints, and the unprefixed ones
+  imported earlier remain as gaps.
 - **Safe OAST correlation**: per-engagement random tokens (`atrei oast create` or API), public
   `GET/POST /api/v1/oast/callback/<token>` relay (fixed header subset, 32 KB body cap, redaction,
   CSRF-exempt, unknown `404`, expired `410`, minimal status responses) storing callbacks as

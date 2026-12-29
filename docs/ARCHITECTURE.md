@@ -315,7 +315,8 @@ installing their driver and are outside the 1.0 test matrix.
 
 React 19 + TypeScript + Vite. TanStack Query manages server state; i18next provides Czech and
 English UI strings; lucide-react provides icons. Views: first-run setup, login, dashboard,
-engagements (create, lifecycle actions, "Start recon", "Findings"), **Recon runs** (M1: choose an
+engagements (create, lifecycle actions, "Start recon", "Findings", "Notes" for engagement memory:
+list/add/delete), **Recon runs** (M1: choose an
 active engagement, pick sandbox tools limited to those enabled on the engagement, enter targets,
 start a run, follow live run/task state with polling, cancel, inspect per-task output and parsed
 results, filter egress decisions, jump to findings), **Findings** (M2: filters by

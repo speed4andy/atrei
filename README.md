@@ -286,8 +286,8 @@ flowchart LR
   `GET /api/v1/skills`) selectable per agent run (≤ 5) and rendered into planner prompts as
   methodology hints, never permissions.
 - **Engagement memory**: operator notes per engagement (`GET/POST
-  /api/v1/engagements/{id}/memories`, `DELETE /api/v1/memories/{id}`) injected into planner
-  prompts as data.
+  /api/v1/engagements/{id}/memories`, `DELETE /api/v1/memories/{id}`, or **Notes** on the console
+  Engagements page) injected into planner prompts as data.
 - **Webhook notifications**: channels (`/api/v1/notifications/channels`) for
   `approval.requested` and `agent_run.finished`; payloads carry identifiers, statuses and counters
   only — never prompts, tool output or secrets.
@@ -302,7 +302,7 @@ at `/` when built:
 | Page | What it does |
 | --- | --- |
 | Dashboard | Engagement/audit/policy overview, audit chain status, safety boundaries |
-| Engagements | Create and manage authorization records, scope, tools, lifecycle; shortcuts to Recon and Findings |
+| Engagements | Create and manage authorization records, scope, tools, lifecycle; shortcuts to Recon and Findings; engagement memory notes |
 | Recon runs | Start scoped runs, live task status, cancel, per-task output + parsed results, egress decisions by allow/deny, link to findings |
 | Findings | Filters, CWE/CVSS metadata, verification reason, triage + retest, evidence redacted-content viewer with integrity check, history, CS EN reports, Coverage panel with OpenAPI import |
 | Agent | LLM profile manager (mock/OpenAI/Anthropic/Ollama/compatible), run form with budgets, run list/detail polling, pending approval cards (approve/deny with note), steps table, reporter summary, timeline, cancel |
@@ -396,7 +396,8 @@ LLM providers, budgets and notification channels are configured at runtime throu
   redacted — front it with your own relay/tunnel and keep the API on loopback); Docker daemon
   access is root-equivalent on the host; agent runs execute in the process that started them;
   `sqlmap` safe modes, TLS certificate inspection, read-only MCP integrations and memory/notification
-  UI are not part of 1.0. Release artifacts are unsigned and checksummed.
+  UI are not part of 1.0 (the memory notes panel came later). Release artifacts are unsigned and
+  checksummed.
 
 See [docs/SECURITY.md](docs/SECURITY.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) and
 [docs/SECURITY_SELF_TEST.md](docs/SECURITY_SELF_TEST.md).
@@ -443,7 +444,7 @@ cd web && npm test && npm run build
 | M7 | GitHub publication, release tag `v1.0.0`, release assets | ✅ |
 
 Post-1.0 candidates: safe read-only `sqlmap` detection modes, TLS certificate inspection, OAST UI,
-memory/notification console panels, signed releases and SBOM automation.
+notification console panel, signed releases and SBOM automation.
 
 ---
 

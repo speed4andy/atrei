@@ -638,6 +638,25 @@ export interface AgentRunCreate {
   budget?: Partial<AgentBudget>;
 }
 
+export interface MemoryCreate {
+  title: string;
+  content: string;
+  pinned: boolean;
+}
+
+export interface MemoryNote extends MemoryCreate {
+  id: string;
+  engagement_id: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MemoryList {
+  items: MemoryNote[];
+  total: number;
+}
+
 export interface DashboardSummary {
   engagements_total: number;
   engagements_by_status: Partial<Record<EngagementStatus, number>>;

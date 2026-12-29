@@ -27,6 +27,9 @@ import type {
   LLMProfile,
   LLMProfileCreate,
   LLMProfileList,
+  MemoryCreate,
+  MemoryList,
+  MemoryNote,
   PolicyCheckRequest,
   PolicyDecision,
   PolicyRulesResponse,
@@ -141,6 +144,14 @@ export const findingsApi = {
   attachEvidence: (id: string, payload: { evidence_id: string; relation: "proof" | "supporting" }) =>
     api.post<FindingDetail>(`/findings/${encodeURIComponent(id)}/evidence`, payload),
   retest: (id: string) => api.post<RunDetail>(`/findings/${encodeURIComponent(id)}/retest`),
+};
+
+export const memoryApi = {
+  list: (engagementId: string) =>
+    api.get<MemoryList>(`/engagements/${encodeURIComponent(engagementId)}/memories`),
+  create: (engagementId: string, payload: MemoryCreate) =>
+    api.post<MemoryNote>(`/engagements/${encodeURIComponent(engagementId)}/memories`, payload),
+  remove: (id: string) => api.delete(`/memories/${encodeURIComponent(id)}`),
 };
 
 export const coverageApi = {

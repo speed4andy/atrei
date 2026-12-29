@@ -576,6 +576,69 @@ describe("authenticated console", () => {
   });
 });
 
+describe("engagement notes", () => {
+  const note = {
+    id: "mem-1",
+    engagement_id: "eng-1",
+    title: "Known false positive",
+    content: "The /health banner is expected.",
+    pinned: true,
+    created_by: "admin",
+    created_at: "2026-07-01T10:00:00Z",
+    updated_at: "2026-07-01T10:00:00Z",
+  };
+
+  it("lists, adds and deletes notes for an engagement", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/engagements";
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    let notes = [note];
+    const calls = mockFetch(
+      baseHandlers({
+        "GET /api/v1/engagements": () => ({
+          body: { items: [engagementFixture({ id: "eng-1" })], total: 1 },
+        }),
+        "GET /api/v1/engagements/eng-1/memories": () => ({
+          body: { items: notes, total: notes.length },
+        }),
+        "POST /api/v1/engagements/eng-1/memories": (call) => {
+          const created = { ...note, id: "mem-2", ...(call.body as object) };
+          notes = [...notes, created];
+          return { status: 201, body: created };
+        },
+        "DELETE /api/v1/memories/mem-1": () => {
+          notes = notes.filter((item) => item.id !== "mem-1");
+          return { status: 204 };
+        },
+      }),
+    );
+
+    renderApp();
+    await user.click(await screen.findByRole("button", { name: "Notes" }));
+    const panel = within(await screen.findByRole("region", { name: "Engagement notes" }));
+    expect(await panel.findByText("The /health banner is expected.")).toBeInTheDocument();
+    expect(panel.getByText("Pinned")).toBeInTheDocument();
+
+    const add = panel.getByRole("button", { name: "Add note" });
+    expect(add).toBeDisabled();
+    await user.type(panel.getByLabelText("Title"), "Contact");
+    await user.type(panel.getByLabelText("Note"), "Call the on-call before scanning.");
+    await user.click(add);
+    expect(await panel.findByText("Call the on-call before scanning.")).toBeInTheDocument();
+    expect(panel.getByLabelText("Title")).toHaveValue("");
+    expect(calls.find((call) => call.method === "POST")?.body).toEqual({
+      title: "Contact",
+      content: "Call the on-call before scanning.",
+      pinned: false,
+    });
+
+    await user.click(panel.getByRole("button", { name: "Delete note “Known false positive”" }));
+    await waitFor(() =>
+      expect(panel.queryByText("The /health banner is expected.")).not.toBeInTheDocument(),
+    );
+  });
+});
+
 describe("recon runs", () => {
   it("starts a recon run from an engagement and shows output and egress decisions", async () => {
     const user = userEvent.setup();

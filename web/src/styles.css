@@ -1586,6 +1586,58 @@ pre {
   font-style: italic;
 }
 
+.notes-panel,
+.notes-form,
+.notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.notes-panel {
+  padding-top: 14px;
+  border-top: 1px dashed var(--border);
+}
+
+.notes-panel h3 {
+  font-size: 14px;
+}
+
+.notes-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notes-item {
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: rgba(4, 12, 11, 0.4);
+  overflow-wrap: anywhere;
+}
+
+.notes-item-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.notes-item-head .btn {
+  margin-left: auto;
+}
+
+.notes-item p {
+  margin-top: 4px;
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+
+.notes-form > .btn {
+  align-self: flex-start;
+}
+
 .engagement-foot {
   display: flex;
   align-items: center;

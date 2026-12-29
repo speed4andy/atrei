@@ -218,7 +218,8 @@ findings in a scoped way.
       docs.
 - [ ] Read-only MCP integrations: intentionally not shipped in 1.0 (API/CLI, exports and webhooks
       cover integration needs without adding an external protocol client to the trust boundary).
-- [ ] Editing UI for memory/notifications: API/CLI only in 1.0.
+- [ ] Editing UI for memory/notifications: API/CLI only in 1.0 (after 1.0 the console gained a
+      memory notes panel on the Engagements page; notifications still have no UI).
 
 ## M6 — Hardening, security self-test, release 1.0 (done)
 

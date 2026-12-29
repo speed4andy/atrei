@@ -12,11 +12,13 @@ import {
   Radar,
   RefreshCw,
   ShieldCheck,
+  StickyNote,
   Trash2,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { EngagementNotes } from "../components/EngagementNotes";
 import { useToast } from "../components/Toast";
 import { PageHeader, StatusBadge } from "../components/ui";
 import { useLanguage } from "../lib/hooks";
@@ -164,6 +166,7 @@ export function EngagementsPage({
   const [showForm, setShowForm] = useState(false);
   const [filter, setFilter] = useState<EngagementStatus | "all">("all");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [notesId, setNotesId] = useState<string | null>(null);
 
   const list = useQuery({
     queryKey: ["engagements"],
@@ -372,6 +375,17 @@ export function EngagementsPage({
                         {t("engagements.actions.findings")}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      aria-expanded={notesId === engagement.id}
+                      onClick={() =>
+                        setNotesId((open) => (open === engagement.id ? null : engagement.id))
+                      }
+                    >
+                      <StickyNote size={14} aria-hidden="true" />
+                      {t("engagements.actions.notes")}
+                    </button>
                     {actionsFor(engagement.status).map((action) => {
                       const Icon = action.icon;
                       return (
@@ -448,6 +462,8 @@ export function EngagementsPage({
                   </span>
                   <span className="detail-sub">{t("engagements.deleteNote")}</span>
                 </div>
+
+                {notesId === engagement.id && <EngagementNotes engagementId={engagement.id} />}
               </article>
             );
           })}

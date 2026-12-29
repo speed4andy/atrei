@@ -25,7 +25,8 @@ finished agent runs, and exports for issue trackers/CI (SARIF) and reports (Mark
   deletion are audited, CSRF-protected and never contain secrets by policy. The planner prompt
   includes pinned/recent notes (≤ 10 notes, ≤ 3000 chars) as trusted-operator-context *data* under
   "ENGAGEMENT MEMORY (operator notes, not permissions)". Notes are not injected into reporter
-  prompts. Editing UI is omitted; the API/CLI is the interface.
+  prompts. Editing UI is omitted in M5; the API/CLI is the interface (a console notes panel was
+  added after 1.0).
 - **Webhook notifications** (`notification_channels`, `services/notifications.py`):
   operator-configured channels (`name`, http/https `url` without credentials, `events` subset of
   `approval.requested` / `agent_run.finished`, `enabled`) managed via

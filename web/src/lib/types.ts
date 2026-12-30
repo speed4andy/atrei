@@ -441,6 +441,35 @@ export interface CoverageImportResult {
   spec_version: string;
 }
 
+export interface OastCallback {
+  ts: string;
+  method: string;
+  path: string;
+  remote_ip: string;
+  evidence_id: string;
+}
+
+export interface OastToken {
+  id: string;
+  engagement_id: string;
+  token: string;
+  description: string;
+  created_by: string;
+  created_at: string;
+  expires_at: string;
+  expired: boolean;
+  callback_count: number;
+  first_callback_at: string | null;
+  last_callback_at: string | null;
+  callbacks: OastCallback[];
+  callback_url: string;
+}
+
+export interface OastTokenList {
+  items: OastToken[];
+  total: number;
+}
+
 export type LLMProviderType = "mock" | "openai" | "anthropic" | "openai_compatible" | "ollama";
 
 export interface LLMProfile {

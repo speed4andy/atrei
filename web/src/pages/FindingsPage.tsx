@@ -14,6 +14,8 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { EvidenceContent } from "../components/EvidenceContent";
+import { OastPanel } from "../components/OastPanel";
 import { useToast } from "../components/Toast";
 import { PageHeader } from "../components/ui";
 import {
@@ -104,15 +106,6 @@ export function FindingsPage({ initialEngagementId = null }: { initialEngagement
     queryKey: ["finding", selectedFindingId],
     queryFn: () => findingsApi.get(selectedFindingId as string),
     enabled: Boolean(selectedFindingId),
-  });
-
-  const evidenceContent = useQuery({
-    queryKey: ["evidence-content", openEvidenceId],
-    queryFn: () => evidenceApi.content(openEvidenceId as string),
-    enabled: Boolean(openEvidenceId),
-    retry: false,
-    staleTime: 0,
-    gcTime: 0,
   });
 
   const reports = useQuery({
@@ -671,21 +664,7 @@ export function FindingsPage({ initialEngagementId = null }: { initialEngagement
                           </span>
                         )}
                       </div>
-                      {open && (
-                        <div className="evidence-content" data-testid="evidence-content">
-                          {evidenceContent.isLoading && (
-                            <p className="hint">{t("findingsPage.evidence.loading")}</p>
-                          )}
-                          {evidenceContent.isError && (
-                            <p className="form-error" role="alert">
-                              {errorText(evidenceContent.error, t, "findingsPage.evidence.loadError")}
-                            </p>
-                          )}
-                          {evidenceContent.data && (
-                            <pre className="output-pre">{evidenceContent.data.content}</pre>
-                          )}
-                        </div>
-                      )}
+                      {open && <EvidenceContent evidenceId={link.evidence_id} />}
                     </article>
                   );
                 })}
@@ -960,6 +939,8 @@ export function FindingsPage({ initialEngagementId = null }: { initialEngagement
           </>
         )}
       </section>
+
+      <OastPanel key={engagementId} engagementId={engagementId} />
     </>
   );
 }

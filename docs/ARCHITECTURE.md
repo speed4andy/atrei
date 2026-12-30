@@ -321,7 +321,9 @@ start a run, follow live run/task state with polling, cancel, inspect per-task o
 results, filter egress decisions, jump to findings), **Findings** (M2: filters by
 engagement/status/severity, severity and status badges, detail with CWE/CVSS, verification reason,
 triage note and status actions, evidence links with redacted content viewer and per-evidence
-integrity verification, history table, report generation in CS/EN and download links), policy
+integrity verification, history table, report generation in CS/EN and download links, Coverage
+panel, **OAST callbacks** panel: create a callback token, copy its URL, watch received callbacks and
+read their redacted evidence), policy
 tester with rule catalog, **Agent** (M3: LLM profile manager, new-run form with engagement,
 planner/reporter profile, goal and budgets, run list with polling, detail with usage-vs-budget
 cards, pending approval cards with approve/deny and note, plan steps table with policy verdicts

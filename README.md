@@ -271,11 +271,11 @@ flowchart LR
   (`http_exchange`, `crawl_result`, `nuclei_match`, path-template matching `/users/{id}` ↔
   `/users/42`) and marks each endpoint `tested` or `gap` with evidence/finding counts, max severity
   and coverage percentage.
-- **Safe OAST correlation**: per-engagement random tokens (`atrei oast create` or API), public
-  `GET/POST /api/v1/oast/callback/<token>` relay (fixed header subset, 32 KB body cap, redaction,
-  CSRF-exempt, unknown `404`, expired `410`, minimal status responses) storing callbacks as
-  content-addressed `oast_callback` evidence; proves findings with `proof_requirement:
-  "oast_callback"`.
+- **Safe OAST correlation**: per-engagement random tokens (console OAST callbacks panel,
+  `atrei oast create` or API), public `GET/POST /api/v1/oast/callback/<token>` relay (fixed header
+  subset, 32 KB body cap, redaction, CSRF-exempt, unknown `404`, expired `410`, minimal status
+  responses) storing callbacks as content-addressed `oast_callback` evidence; proves findings with
+  `proof_requirement: "oast_callback"`.
 - **Retest**: `POST /api/v1/findings/{id}/retest` (or **Run retest** in the console) schedules a
   scoped sandbox run with the finding's source tool on its asset through the normal policy path;
   manual findings without an adapter are refused (`409`/`422`).
@@ -304,7 +304,7 @@ at `/` when built:
 | Dashboard | Engagement/audit/policy overview, audit chain status, safety boundaries |
 | Engagements | Create and manage authorization records, scope, tools, lifecycle; shortcuts to Recon and Findings |
 | Recon runs | Start scoped runs, live task status, cancel, per-task output + parsed results, egress decisions by allow/deny, link to findings |
-| Findings | Filters, CWE/CVSS metadata, verification reason, triage + retest, evidence redacted-content viewer with integrity check, history, CS EN reports, Coverage panel with OpenAPI import |
+| Findings | Filters, CWE/CVSS metadata, verification reason, triage + retest, evidence redacted-content viewer with integrity check, history, CS EN reports, Coverage panel with OpenAPI import, OAST callbacks panel |
 | Agent | LLM profile manager (mock/OpenAI/Anthropic/Ollama/compatible), run form with budgets, run list/detail polling, pending approval cards (approve/deny with note), steps table, reporter summary, timeline, cancel |
 | Policy Tester | Evaluate proposed actions against the deterministic engine with rule catalog |
 | Audit log | Expandable entries and hash-chain verification |
@@ -442,7 +442,7 @@ cd web && npm test && npm run build
 | M6 | Hardening, security self-test, release 1.0.0 | ✅ |
 | M7 | GitHub publication, release tag `v1.0.0`, release assets | ✅ |
 
-Post-1.0 candidates: safe read-only `sqlmap` detection modes, TLS certificate inspection, OAST UI,
+Post-1.0 candidates: safe read-only `sqlmap` detection modes, TLS certificate inspection,
 memory/notification console panels, signed releases and SBOM automation.
 
 ---

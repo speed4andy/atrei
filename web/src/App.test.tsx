@@ -74,6 +74,9 @@ function baseHandlers(overrides: Partial<Record<string, ApiHandler>> = {}): ApiH
     if (call.method === "GET" && call.path === "/api/v1/engagements?limit=200") {
       return { body: { items: [], total: 0 } };
     }
+    if (call.method === "GET" && call.path === "/api/v1/engagements/eng-1/oast-tokens") {
+      return { body: { items: [], total: 0 } };
+    }
     return undefined;
   };
 }

@@ -37,6 +37,8 @@ import type {
   RunStatus,
   TaskOutput,
   ToolCatalog,
+  OastToken,
+  OastTokenList,
 } from "./types";
 
 export const authApi = {
@@ -150,6 +152,13 @@ export const coverageApi = {
     api.post<CoverageImportResult>(`/engagements/${encodeURIComponent(engagementId)}/api-spec`, {
       content,
     }),
+};
+
+export const oastApi = {
+  list: (engagementId: string) =>
+    api.get<OastTokenList>(`/engagements/${encodeURIComponent(engagementId)}/oast-tokens`),
+  create: (engagementId: string, payload: { description: string; ttl_hours: number }) =>
+    api.post<OastToken>(`/engagements/${encodeURIComponent(engagementId)}/oast-tokens`, payload),
 };
 
 export const evidenceApi = {

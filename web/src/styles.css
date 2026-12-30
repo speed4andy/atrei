@@ -3352,6 +3352,82 @@ pre {
   margin-left: 6px;
 }
 
+/* ------------------------------------------------------------------ oast */
+
+.oast-panel {
+  margin-top: 16px;
+}
+
+.oast-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 140px auto;
+  align-items: end;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.oast-form .btn {
+  min-height: 42px;
+}
+
+.oast-tokens,
+.oast-callbacks {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.oast-tokens {
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.oast-token {
+  min-width: 0;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.oast-token-head,
+.oast-url,
+.oast-callback {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.oast-token-head {
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+
+.oast-url {
+  margin: 6px 0;
+}
+
+.oast-url code,
+.oast-callback-path {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.oast-callback {
+  flex-wrap: wrap;
+  padding-top: 7px;
+  border-top: 1px solid var(--border);
+  margin-top: 7px;
+}
+
+.oast-callback-path {
+  flex: 1 1 200px;
+}
+
 /* ------------------------------------------------------------------ responsive */
 
 @media (max-width: 1100px) {
@@ -3508,6 +3584,20 @@ pre {
 
   .coverage-totals {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .oast-panel .panel-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .oast-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .oast-url {
+    flex-direction: column;
+    align-items: flex-start;
   }
 
   .run-stats {

@@ -156,6 +156,7 @@ _ACTIVE_COMMANDS = frozenset(
         "nmap",
         "nuclei",
         "sqlmap",
+        "tlscheck",
         "wafw00f",
         "whatweb",
         "wpscan",

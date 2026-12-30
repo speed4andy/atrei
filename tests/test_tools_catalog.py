@@ -34,7 +34,17 @@ def _build(tool: str, target: str, **extra: object) -> list[str]:
 
 
 def test_catalog_exposes_all_runtime_tools() -> None:
-    assert set(TOOL_SPECS) == {"curl", "dig", "nmap", "httpx", "katana", "nuclei", "subfinder"}
+    assert set(TOOL_SPECS) == {
+        "curl",
+        "dig",
+        "nmap",
+        "httpx",
+        "katana",
+        "nuclei",
+        "subfinder",
+        "tlscheck",
+    }
+    assert TOOL_SPECS["tlscheck"].action_class is ActionClass.ACTIVE_CHECK
     assert TOOL_SPECS["nmap"].action_class is ActionClass.ACTIVE_CHECK
     assert TOOL_SPECS["nuclei"].action_class is ActionClass.ACTIVE_CHECK
     assert TOOL_SPECS["nuclei"].requires_url is True

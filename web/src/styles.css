@@ -2314,6 +2314,10 @@ pre {
 }
 
 .tool-option input[type="checkbox"] {
+  /* Undo the full-width text input styling of the surrounding `.field`. */
+  width: auto;
+  flex-shrink: 0;
+  padding: 0;
   margin-top: 2px;
   accent-color: var(--accent);
 }

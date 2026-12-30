@@ -193,6 +193,8 @@ findings in a scoped way.
 
 **Deferred beyond 1.0:** safe read-only `sqlmap` detection modes and TLS certificate inspection
 (not required for the read-only/safe-active baseline); browser-imported session capture.
+TLS certificate inspection has since been added as the `tlscheck` tool (certificate, trust and
+protocol-version findings).
 
 ## M5 — Skills pack, memory, notifications, exports (done)
 

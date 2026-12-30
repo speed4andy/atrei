@@ -116,6 +116,12 @@ def normalize_host(host: str) -> str:
         return value
 
 
+def host_port(host: str, port: int | str) -> str:
+    """Render ``host:port``, bracketing IPv6 literals."""
+    rendered = f"[{host}]" if ":" in host else host
+    return f"{rendered}:{port}"
+
+
 def always_blocked_reason(ip: IPAddress) -> str | None:
     if ip in ALWAYS_BLOCKED_IPS:
         return f"{ip} is a cloud metadata address and is always blocked"

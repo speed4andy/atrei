@@ -24,6 +24,7 @@ TOOLS = {
     "katana": "/usr/local/bin/katana",
     "nuclei": "/usr/local/bin/nuclei",
     "subfinder": "/usr/local/bin/subfinder",
+    "tlscheck": "/opt/atrei/tlscheck",
 }
 MAX_INPUT = 1_000_000
 MAX_OUTPUT = 2_000_000

@@ -49,6 +49,7 @@ SUPPORTED_SCANNERS: frozenset[str] = frozenset(
         "nuclei",
         "sqlmap",
         "subfinder",
+        "tlscheck",
         "wafw00f",
         "whatweb",
         "wget",

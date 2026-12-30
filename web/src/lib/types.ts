@@ -277,6 +277,7 @@ export type EvidenceKind =
   | "http_exchange"
   | "nuclei_match"
   | "port_scan"
+  | "tls_certificate"
   | "crawl_result"
   | "tool_output"
   | "manual_note";

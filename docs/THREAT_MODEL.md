@@ -136,9 +136,9 @@ and M6 adds signed release artifacts). Tenant isolation does not exist: ATREI is
 ### Evidence, findings and reports (M2, implemented)
 
 - Auto-created findings are linked to stored evidence; a finding becomes `verified` only when a
-  linked `proof` evidence has the kind its `proof_requirement` demands (`http_exchange`,
-  `nuclei_match`, `port_scan`). Supporting-only evidence leaves the finding
-  `needs_manual_verification`; the API rejects manual `verified` without proof evidence (`409`).
+  linked `proof` evidence has the kind its `proof_requirement` demands. Supporting-only evidence
+  leaves the finding `needs_manual_verification`; the API rejects manual `verified` without proof
+  evidence (`409`).
 - Evidence is redacted before hashing and storage (authorization/cookie/API-key headers, bearer
   and basic tokens, JWTs, PEM private keys, URL userinfo, secret-named parameters/JSON fields and
   `.env`-style assignments). The stored blob is content-addressed; SHA-256 and size are recorded
@@ -232,12 +232,17 @@ and M6 adds signed release artifacts). Tenant isolation does not exist: ATREI is
   callbacks (targets may call back from arbitrary addresses).
 - Coverage is only as complete as the imported OpenAPI spec and captured evidence; endpoints that
   appear in neither are not listed. `sqlmap` and TLS checks are not part of 1.0.
+- `tlscheck` (added after 1.0) is an active check limited to TLS handshakes through gateway
+  `CONNECT` tunnels: it lowers its own client security level to observe legacy servers, sends no
+  application data, and its certificate verification never affects how anything else connects.
+  It inspects one resolved address per tunnel and judges trust against the public CA store of the
+  worker image, so private CAs show as untrusted. Certificate contents are untrusted input.
 - Webhook payloads and endpoints are operator-supplied; webhook delivery does not retry and has
   no signature. Memory notes are trusted operator input rendered as prompt data (prompt injection
   through memory is contained by the deterministic policy/approval layer, like any other prompt
   text).
-- `sqlmap` safe modes and TLS certificate inspection are not part of M2; automatic checks are
-  limited to offline analysis, bundled nuclei templates and safe HTTP probes.
+- `sqlmap` safe modes are not implemented; automatic checks are limited to offline analysis,
+  bundled nuclei templates, safe HTTP probes and `tlscheck` handshakes.
 - `nmap` executes through `proxychains-ng` so its `connect()` calls go through the gateway's
   `CONNECT` proxy; only TCP connect scanning of the engagement's allowed ports is exposed (no
   SYN/UDP scans, scripts, OS detection or version probes).

@@ -19,10 +19,11 @@
 ---
 
 ATREI runs real reconnaissance and safe-active tools — `curl`, `httpx`, `dig`, `katana`, `nuclei`,
-`nmap` and `subfinder` — inside isolated Docker sandboxes behind a scope-enforcing egress gateway.
-It checks HTTP headers, cookies and server banners, crawls a site for exposed paths, runs safe
-nuclei templates (`.env`, `.git/config`, directory listing), resolves DNS and checks allowed TCP
-ports; an AI agent can also plan and execute the assessment from a plain-language goal.
+`nmap`, `subfinder` and `tlscheck` — inside isolated Docker sandboxes behind a scope-enforcing
+egress gateway. It checks HTTP headers, cookies and server banners, crawls a site for exposed paths,
+runs safe nuclei templates (`.env`, `.git/config`, directory listing), inspects TLS certificates and
+protocol versions, resolves DNS and checks allowed TCP ports; an AI agent can also plan and execute
+the assessment from a plain-language goal.
 
 The agent (OpenAI, Anthropic, OpenAI-compatible, Ollama or an offline mock) only proposes: a
 deterministic **policy engine** decides `ALLOW` / `ASK` / `DENY` for every step, `ASK` steps wait
@@ -137,7 +138,7 @@ flowchart LR
     API --> RUN["Sandbox runner"]
     RUN --> GW["Per-run egress gateway: DNS + HTTP proxy"]
   end
-  RUN -. per-run internal network .-> WORKER["Worker container: curl, dig, nmap, httpx, katana, nuclei, subfinder"]
+  RUN -. per-run internal network .-> WORKER["Worker container: curl, dig, nmap, httpx, katana, nuclei, subfinder, tlscheck"]
   WORKER --> GW
   GW --> SCOPE["Scope + resolved-IP validation, DNS pinning, rate limit"]
   SCOPE --> TARGET["Authorized targets only"]
@@ -182,8 +183,7 @@ flowchart LR
   PEM private keys, URL userinfo and secret query/JSON/`.env` assignments are replaced with
   `[REDACTED]` before hashing evidence.
 - **Proof-gated verification**: `verified` only with linked `proof` evidence of the required kind
-  (`http_exchange`, `nuclei_match`, `port_scan`, `oast_callback`, see the evidence table below); the
-  API returns `409` for `verified` without proof.
+  (see the evidence table below); the API returns `409` for `verified` without proof.
 
 ### Sandboxed recon and safe-active checks
 
@@ -196,6 +196,7 @@ flowchart LR
 | `nmap` | TCP connect scan of the engagement's allowed ports via proxychains-ng → gateway CONNECT | IP address | active check |
 | `dig` | A lookup through the gateway's scope-enforcing DNS resolver | hostname | read-only probe |
 | `subfinder` | passive subdomain lookup; reaches only `ATREI_PASSIVE_SOURCE_HOSTS` (empty by default) | hostname | passive |
+| `tlscheck` | TLS handshakes only (no application data): leaf certificate, public trust-store verdict and accepted TLS 1.0-1.3 versions | host, host:port or `https://` URL | active check |
 
 Every run gets: an internal Docker network, a dedicated gateway attached to the shared
 `atrei-egress` bridge, JSONL egress logs, hard worker timeouts, cancellation, stale-run recovery
@@ -211,6 +212,7 @@ reaching them.
 | `nuclei` | `nuclei_match` | bundled template matches with template severity/CWE/CVSS/remediation | `nuclei_match` → verified |
 | `nmap` | `port_scan` | open TCP port (informational) | `port_scan` → verified |
 | `katana` | `crawl_result` | sensitive path (`.env`, VCS metadata, `.DS_Store`, `phpinfo.php`) | `http_exchange` → needs manual verification unless a same-run curl exchange exists |
+| `tlscheck` | `tls_certificate` | expired, not yet valid or soon expiring certificate, self-signed or untrusted chain, host name mismatch, weak key or signature, TLS 1.0/1.1 accepted (CWE + CVSS) | `tls_certificate` → verified |
 | `httpx`, `dig`, `subfinder` | `tool_output` | archived only | — |
 | OAST callback | `oast_callback` | (operator-linked) blind vulnerability proof | `oast_callback` → verified |
 
@@ -396,7 +398,8 @@ LLM providers, budgets and notification channels are configured at runtime throu
   redacted — front it with your own relay/tunnel and keep the API on loopback); Docker daemon
   access is root-equivalent on the host; agent runs execute in the process that started them;
   `sqlmap` safe modes, TLS certificate inspection, read-only MCP integrations and memory/notification
-  UI are not part of 1.0. Release artifacts are unsigned and checksummed.
+  UI are not part of 1.0 (`tlscheck` was added after it; run `atrei runtime build` to get it into
+  the worker image). Release artifacts are unsigned and checksummed.
 
 See [docs/SECURITY.md](docs/SECURITY.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) and
 [docs/SECURITY_SELF_TEST.md](docs/SECURITY_SELF_TEST.md).
@@ -442,7 +445,7 @@ cd web && npm test && npm run build
 | M6 | Hardening, security self-test, release 1.0.0 | ✅ |
 | M7 | GitHub publication, release tag `v1.0.0`, release assets | ✅ |
 
-Post-1.0 candidates: safe read-only `sqlmap` detection modes, TLS certificate inspection, OAST UI,
+Post-1.0 candidates: safe read-only `sqlmap` detection modes, OAST UI,
 memory/notification console panels, signed releases and SBOM automation.
 
 ---

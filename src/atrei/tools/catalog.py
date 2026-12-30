@@ -14,7 +14,8 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
 from atrei.policy.models import ActionClass
-from atrei.policy.scope import normalize_host, parse_target, try_parse_ip
+from atrei.policy.scope import host_port, normalize_host, parse_target, try_parse_ip
+from atrei.tools.tls import parse_probe_output
 
 _HOSTNAME_PATTERN = re.compile(
     r"^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))*$"
@@ -124,12 +125,19 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         timeout_seconds=90,
         passive_sources=True,
     ),
+    "tlscheck": ToolSpec(
+        name="tlscheck",
+        title="TLS certificate check (tlscheck)",
+        description=(
+            "Inspect the TLS certificate and accepted protocol versions of one host, host:port "
+            "or https:// URL (port 443 by default) with plain handshakes through the gateway's "
+            "CONNECT proxy. No HTTP request or other application data is sent."
+        ),
+        action_class=ActionClass.ACTIVE_CHECK,
+        requires_url=False,
+        timeout_seconds=60,
+    ),
 }
-
-
-def _host_port(host: str, port: int) -> str:
-    rendered = f"[{host}]" if ":" in host else host
-    return f"{rendered}:{port}"
 
 
 def target_url(target: str) -> str:
@@ -157,7 +165,7 @@ def target_url(target: str) -> str:
     parse_target(value)
     host = normalize_host(host_raw)
     netloc = (
-        _host_port(host, parts.port)
+        host_port(host, parts.port)
         if parts.port is not None
         else (f"[{host}]" if ":" in host else host)
     )
@@ -196,6 +204,23 @@ def target_ip(target: str) -> str:
     return str(ip)
 
 
+def target_tls(target: str) -> tuple[str, int]:
+    """Extract ``(host, port)`` for a TLS check from ``host[:port]`` or an ``https://`` URL."""
+    raw = target.strip()
+    if "://" in raw:
+        url = urlsplit(target_url(raw))
+        if url.scheme != "https":
+            raise ValueError("TLS checks need an https:// URL or a host[:port] target")
+    else:
+        target_host(raw)  # rejects paths, userinfo and control characters
+    host, port = parse_target(raw)
+    # The host ends up in the CONNECT request line, so only clean names and addresses pass.
+    ip = try_parse_ip(host)
+    if ip is None and not _HOSTNAME_PATTERN.match(host):
+        raise ValueError(f"invalid hostname '{host}'")
+    return host if ip is None else str(ip), port if port is not None else 443
+
+
 def build_invocation(
     tool: str,
     target: str,
@@ -211,7 +236,7 @@ def build_invocation(
         raise ValueError(f"unknown tool '{tool}'")
     if not gateway_ip:
         raise ValueError("gateway address is required")
-    proxy_url = f"http://{_host_port(gateway_ip, gateway_port)}"
+    proxy_url = f"http://{host_port(gateway_ip, gateway_port)}"
     rate = max(1, int(rate_limit_rps))
 
     if tool == "curl":
@@ -353,6 +378,19 @@ def build_invocation(
             "1",
         ]
         return ToolInvocation("subfinder", argv, spec.timeout_seconds, host)
+    if tool == "tlscheck":
+        host, port = target_tls(target)
+        argv = [
+            "tlscheck",
+            "--proxy",
+            host_port(gateway_ip, gateway_port),
+            "--host",
+            host,
+            "--port",
+            str(port),
+        ]
+        # The port is always explicit so that the policy engine checks it against the scope.
+        return ToolInvocation("tlscheck", argv, spec.timeout_seconds, host_port(host, port))
     raise ValueError(f"tool '{tool}' has no adapter")
 
 
@@ -522,6 +560,7 @@ _PARSERS = {
     "dig": _parse_dig,
     "nmap": _parse_nmap,
     "subfinder": _parse_subfinder,
+    "tlscheck": parse_probe_output,
 }
 
 

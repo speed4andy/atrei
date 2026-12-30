@@ -12,6 +12,8 @@ stored (redacted, content-addressed) and linked to findings:
   a ``curl`` response for the same URL was captured in the same run.
 - ``nuclei`` matches become ``nuclei_match`` evidence (request/response excerpt) and findings with
   the template's CWE/CVSS metadata, ``verified`` by the captured match.
+- ``tlscheck`` results become ``tls_certificate`` evidence; certificate, trust and protocol
+  problems become findings ``verified`` by that captured handshake data.
 - ``httpx``, ``dig`` and ``subfinder`` outputs are archived as ``tool_output`` evidence.
 """
 
@@ -34,6 +36,7 @@ from atrei.redaction import redact_text
 from atrei.services.evidence import store_evidence
 from atrei.services.findings import create_or_update_finding, make_dedupe_key
 from atrei.services.runs import read_text_capped, task_output_paths
+from atrei.tools.tls import assess, unchecked
 
 _STATUS_LINE = re.compile(r"^HTTP/\d(?:\.\d)?\s+(\d{3})([^\r\n]*)$", re.MULTILINE)
 _GATEWAY_BLOCK_MARKER = "blocked_by_atrei_gateway"
@@ -774,6 +777,78 @@ def _analyze_nmap(
         _count_finding(finding, created, summary)
 
 
+# --------------------------------------------------------------------------- tlscheck
+
+
+def _analyze_tlscheck(
+    db: Session,
+    settings: Settings,
+    *,
+    engagement_id: str,
+    run_id: str,
+    task_id: str,
+    target: str,
+    stdout: str,
+    parsed: dict[str, Any],
+    summary: AnalysisSummary,
+    actor: str,
+) -> None:
+    if not parsed.get("host"):
+        return
+    issues = assess(parsed)
+    certificate = parsed.get("certificate")
+    subject = certificate.get("subject") if isinstance(certificate, dict) else None
+    evidence_summary = f"{len(issues)} TLS issue(s) on {target}"
+    missing = unchecked(parsed)
+    if missing:
+        evidence_summary += f"; not checked: {', '.join(missing)}"
+    evidence = store_evidence(
+        db,
+        evidence_dir=settings.evidence_dir,
+        engagement_id=engagement_id,
+        kind="tls_certificate",
+        title=f"TLS check — {target}"[:200],
+        summary=evidence_summary,
+        # The decoded description is what an operator reads; the raw probe output is DER.
+        content=json.dumps({"not_checked": missing, **parsed}, ensure_ascii=False, indent=2),
+        source="run:tlscheck",
+        created_by=actor,
+        run_id=run_id,
+        run_task_id=task_id,
+        details={
+            "tool": "tlscheck",
+            "target": target,
+            "subject": subject,
+            "issues": [issue.key for issue in issues],
+            "task_id": task_id,
+        },
+        max_bytes=settings.max_evidence_bytes,
+    )
+    summary.evidence_created += 1
+    for issue in issues:
+        score = validate_cvss(issue.cvss_vector, None)[0]
+        finding, created = create_or_update_finding(
+            db,
+            engagement_id=engagement_id,
+            title=issue.title,
+            description=issue.description,
+            remediation=issue.remediation,
+            severity=severity_from_score(score or 0.0),
+            category="tls",
+            asset=target[:512],
+            cwe_id=issue.cwe_id,
+            cvss_vector=issue.cvss_vector,
+            confidence="high",
+            proof_requirement="tls_certificate",
+            dedupe_key=make_dedupe_key(engagement_id, "tls", target, None, issue.key),
+            source_tool="tlscheck",
+            details={"check": issue.key, "task_id": task_id},
+            evidence=[(evidence, "proof")],
+            actor=actor,
+        )
+        _count_finding(finding, created, summary)
+
+
 # --------------------------------------------------------------------------- other tools
 
 
@@ -886,6 +961,8 @@ def analyze_run(
                 _analyze_katana(db, settings, parsed=parsed_dict, **call_args)
             elif tool == "nmap":
                 _analyze_nmap(db, settings, parsed=parsed_dict, **call_args)
+            elif tool == "tlscheck":
+                _analyze_tlscheck(db, settings, parsed=parsed_dict, **call_args)
             elif tool in {"httpx", "dig", "subfinder"}:
                 _archive_tool_output(db, settings, tool=tool, parsed=parsed_dict, **call_args)
         return result

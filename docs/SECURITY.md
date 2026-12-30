@@ -88,11 +88,12 @@ Docker containers orchestrated by the local ATREI server:
   refuses `POST /findings/{id}/status {"status": "verified"}` with `409` without proof evidence.
   Operator triage (`false_positive`, `accepted_risk`, `fixed`) is never overwritten by later runs.
 - **Limited, safe automatic analysis.** The analyzers work offline on captured output (no extra
-  traffic): HTTP header/cookie checks, open-port exposure, sensitive crawl paths and matches from
-  the bundled nuclei templates. The nuclei template directory is fixed in the worker image
-  (`/opt/atrei/nuclei-templates`, three read-only GET templates authored in this repository);
-  nuclei runs with `-pt http -ni -duc -c 1 -retries 0` through the gateway proxy. There is no
-  arbitrary template upload, no fuzzing, no interactsh/OAST and no headless mode.
+  traffic): HTTP header/cookie checks, open-port exposure, sensitive crawl paths, matches from
+  the bundled nuclei templates and TLS certificate/protocol problems seen by `tlscheck`. The
+  nuclei template directory is fixed in the worker image (`/opt/atrei/nuclei-templates`, three
+  read-only GET templates authored in this repository); nuclei runs with
+  `-pt http -ni -duc -c 1 -retries 0` through the gateway proxy. There is no arbitrary template
+  upload, no fuzzing, no interactsh/OAST and no headless mode.
 - **Reports are snapshots, safely rendered.** Reports are generated from current findings into
   self-contained HTML (inline CSS only, no scripts, no external resources, Jinja2 auto-escaping)
   and a JSON document (`atrei.report.v1`), stored under `<data_dir>/reports/<engagement_id>/`

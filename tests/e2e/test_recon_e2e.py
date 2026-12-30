@@ -21,10 +21,15 @@ import tempfile
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
 
 from atrei.api.app import create_app
@@ -45,6 +50,7 @@ EGRESS_NETWORK = "atrei-egress"
 SETUP_TOKEN = "e2e-setup-token-0123456789abcdef"
 ADMIN_PASSWORD = "correct-horse-battery-staple"
 LAB_PORT = 8080
+LAB_TLS_PORT = 8443
 
 
 def _docker(
@@ -86,6 +92,38 @@ def e2e_workdir() -> Iterator[Path]:
             shutil.rmtree(path, ignore_errors=True)
 
 
+def _write_lab_certificate(directory: Path) -> None:
+    """Expired, self-signed, 1024-bit certificate for a name the tests never request."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "old.lab.example")])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=400))
+        .not_valid_after(now - timedelta(days=30))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName("old.lab.example")]), critical=False
+        )
+        .sign(key, hashes.SHA256())
+    )
+    directory.mkdir()
+    (directory / "cert.pem").write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    (directory / "key.pem").write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    # Throwaway key; the lab container's UID may differ from the host user (see below).
+    directory.chmod(0o755)
+    (directory / "key.pem").chmod(0o644)
+
+
 @pytest.fixture(scope="module")
 def lab(e2e_workdir: Path) -> Iterator[dict[str, Any]]:
     if _docker("network", "inspect", EGRESS_NETWORK, check=False).returncode != 0:
@@ -109,6 +147,8 @@ def lab(e2e_workdir: Path) -> Iterator[dict[str, Any]]:
     # Only the mounted log directory/file are made writable; nothing else is exposed.
     log_dir.chmod(0o777)
     log_path.chmod(0o666)
+    cert_dir = e2e_workdir / "lab-tls"
+    _write_lab_certificate(cert_dir)
     name = f"atrei-e2e-lab-{uuid.uuid4().hex[:8]}"
     _docker(
         "run",
@@ -132,6 +172,8 @@ def lab(e2e_workdir: Path) -> Iterator[dict[str, Any]]:
         f"{LAB_SERVER}:/opt/lab/lab_server.py:ro",
         "-v",
         f"{log_dir}:/var/log/lab:rw",
+        "-v",
+        f"{cert_dir}:/etc/lab-tls:ro",
         "python:3.12-slim",
         "python",
         "/opt/lab/lab_server.py",
@@ -139,6 +181,12 @@ def lab(e2e_workdir: Path) -> Iterator[dict[str, Any]]:
         str(LAB_PORT),
         "--log",
         "/var/log/lab/requests.jsonl",
+        "--tls-port",
+        str(LAB_TLS_PORT),
+        "--tls-cert",
+        "/etc/lab-tls/cert.pem",
+        "--tls-key",
+        "/etc/lab-tls/key.pem",
     )
     try:
         deadline = time.monotonic() + 20
@@ -253,8 +301,6 @@ def client(e2e_workdir: Path, lab: dict[str, Any]) -> Iterator[TestClient]:
 
 @pytest.fixture(scope="module")
 def engagement(client: TestClient, lab: dict[str, Any]) -> dict[str, Any]:
-    from datetime import UTC, datetime, timedelta
-
     now = datetime.now(UTC)
     response = client.post(
         "/api/v1/engagements",
@@ -269,8 +315,17 @@ def engagement(client: TestClient, lab: dict[str, Any]) -> dict[str, Any]:
             "rate_limit_rps": 50.0,
             "in_scope_domains": ["in-scope.lab.test", "*.lab.test"],
             "in_scope_ips": [f"{lab['ip']}/32"],
-            "allowed_ports": [80, 443, LAB_PORT],
-            "allowed_tools": ["curl", "dig", "nmap", "httpx", "katana", "nuclei", "subfinder"],
+            "allowed_ports": [80, 443, LAB_PORT, LAB_TLS_PORT],
+            "allowed_tools": [
+                "curl",
+                "dig",
+                "nmap",
+                "httpx",
+                "katana",
+                "nuclei",
+                "subfinder",
+                "tlscheck",
+            ],
         },
     )
     assert response.status_code == 201, response.text
@@ -395,6 +450,69 @@ def test_dns_and_safe_port_scan(
     assert all(row["host"] == lab["ip"] for row in scan_egress["items"]), (
         "scanner must only reach the in-scope IP"
     )
+
+
+def test_tls_check_reports_certificate_and_protocol_problems(
+    client: TestClient, engagement: dict[str, Any], lab: dict[str, Any]
+) -> None:
+    requests_before = len(_lab_requests(lab))
+    endpoint = f"in-scope.lab.test:{LAB_TLS_PORT}"
+    run = _start_run(client, engagement["id"], ["tlscheck"], [f"https://{endpoint}/"])
+    final = _wait_run(client, run["id"])
+    assert final["status"] == "succeeded", final
+    task = final["tasks"][0]
+    assert task["status"] == "done" and task["target"] == endpoint, task
+    result = task["summary"]["result"]
+    assert result["protocols"] == {
+        "TLSv1": "accepted",
+        "TLSv1.1": "accepted",
+        "TLSv1.2": "accepted",
+        "TLSv1.3": "accepted",
+    }, result
+    assert result["verification"]["trusted"] is False, result
+    assert result["certificate"]["key_bits"] == 1024, result
+
+    findings = client.get("/api/v1/findings", params={"engagement_id": engagement["id"]}).json()
+    tls = [item for item in findings["items"] if item["source_tool"] == "tlscheck"]
+    assert {item["title"] for item in tls} == {
+        "Expired TLS certificate",
+        "Self-signed TLS certificate",
+        "TLS certificate does not match the host name",
+        "Weak TLS certificate key",
+        "Obsolete TLS protocol version accepted",
+    }, tls
+    assert all(item["status"] == "verified" and item["asset"] == endpoint for item in tls), tls
+
+    egress = client.get(f"/api/v1/runs/{run['id']}/egress").json()["items"]
+    assert egress and all(
+        row["kind"] == "connect"
+        and row["decision"] == "allow"
+        and row["host"] == "in-scope.lab.test"
+        and row["port"] == LAB_TLS_PORT
+        for row in egress
+    ), egress
+    # Handshakes only: the probe never sends an HTTP request through the tunnel.
+    assert len(_lab_requests(lab)) == requests_before
+
+
+def test_tls_check_respects_scope_and_gateway(
+    client: TestClient, engagement: dict[str, Any], lab: dict[str, Any]
+) -> None:
+    for target in ("out-of-scope.example:8443", "in-scope.lab.test:9443"):
+        refused = client.post(
+            "/api/v1/runs",
+            json={"engagement_id": engagement["id"], "tools": ["tlscheck"], "targets": [target]},
+        )
+        assert refused.status_code == 422, refused.text
+
+    # The name is in scope but resolves to the metadata address: only the gateway can see that.
+    run = _start_run(client, engagement["id"], ["tlscheck"], [f"metadata.lab.test:{LAB_TLS_PORT}"])
+    final = _wait_run(client, run["id"])
+    task = final["tasks"][0]
+    assert task["status"] == "failed", task
+    assert "blocked_by_atrei_gateway" in task["error"], task
+    egress = client.get(f"/api/v1/runs/{run['id']}/egress").json()["items"]
+    assert egress and all(row["decision"] == "deny" for row in egress), egress
 
 
 def test_redirects_and_scope_escapes_are_blocked(

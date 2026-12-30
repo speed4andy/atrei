@@ -15,7 +15,7 @@ from atrei.db.models import AuditLog, EgressDecision, Run, RunTask
 from atrei.runtime import DockerError
 from atrei.services.runs import RunNotFound, import_egress_log
 
-ALL_TOOLS = ["curl", "dig", "nmap", "httpx", "katana", "nuclei", "subfinder"]
+ALL_TOOLS = ["curl", "dig", "nmap", "httpx", "katana", "nuclei", "subfinder", "tlscheck"]
 
 
 class FakeRunManager:
@@ -90,7 +90,7 @@ def test_tool_catalog_lists_runtime_tools(authed_client: TestClient) -> None:
     response = authed_client.get("/api/v1/tools")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["total"] == 7
+    assert payload["total"] == 8
     by_name = {item["name"]: item for item in payload["items"]}
     assert set(by_name) == set(ALL_TOOLS)
     assert by_name["curl"]["requires_url"] is True

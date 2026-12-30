@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import socket
+import ssl
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -116,11 +118,41 @@ class LabHandler(BaseHTTPRequestHandler):
         self._respond(200, "")
 
 
+class TlsLabServer(LabServer):
+    """Deliberately outdated TLS listener: legacy protocols and whatever certificate is given."""
+
+    def __init__(self, address: tuple[str, int], log_path: str, cert: str, key: str) -> None:
+        super().__init__(address, log_path)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.set_ciphers("DEFAULT:@SECLEVEL=0")
+        context.minimum_version = ssl.TLSVersion.TLSv1
+        context.load_cert_chain(cert, key)
+        self.context = context
+
+    def get_request(self) -> tuple[socket.socket, Any]:
+        connection, address = super().get_request()
+        # The handshake happens on first read, in the request's own thread.
+        return (
+            self.context.wrap_socket(connection, server_side=True, do_handshake_on_connect=False),
+            address,
+        )
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # Probes hang up right after the handshake; that is not an error worth a traceback.
+        return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="ATREI e2e lab server")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--log", default="/var/log/lab/requests.jsonl")
+    parser.add_argument("--tls-port", type=int)
+    parser.add_argument("--tls-cert")
+    parser.add_argument("--tls-key")
     args = parser.parse_args()
+    if args.tls_port:
+        tls_server = TlsLabServer(("0.0.0.0", args.tls_port), args.log, args.tls_cert, args.tls_key)
+        threading.Thread(target=tls_server.serve_forever, daemon=True).start()
     server = LabServer(("0.0.0.0", args.port), args.log)
     print(f"lab listening on {args.port} logging to {args.log}", flush=True)
     try:
